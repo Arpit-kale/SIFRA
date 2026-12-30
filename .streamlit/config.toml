@@ -26,7 +26,7 @@ paddingTop = "1rem"
 paddingBottom = "2rem"
 
 [server]
-maxUploadSize = 102400
+maxUploadSize = 200
 enableXsrfProtection = true
 runOnSave = false
 

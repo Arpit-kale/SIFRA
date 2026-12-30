@@ -1,43 +1,64 @@
 """Gemini engine: key + model failover, retry with backoff, parallel generation.
 
-Everything here is Streamlit-free so it can run inside worker threads.
+Everything here is Streamlit-free so it can run inside worker threads. All vendor calls go
+through the provider adapter layer in ``sifra.providers``.
 """
 from __future__ import annotations
 
-import glob
-import json
-import os
+import logging
 import random
+import re
 import shutil
-import subprocess
 import tempfile
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Iterator, Sequence
 
-import requests
 from google import genai
 from google.genai import types
 
-from .audio import ffmpeg_exe
+from .audio import convert_to_speech_mp3, ffmpeg_exe, split_audio_chunks
 from .config import (
+    CLEANUP_CHUNK_CHARS,
+    CLEANUP_MAX_CHUNKS,
+    DEFAULT_TRANSCRIBE_TIMEOUT_S,
     MAX_TOKENS,
-    OPENROUTER_DEFAULT_MODELS,
+    NOT_CONNECTED_MESSAGE,
+    TRANSCRIBE_CHUNK_OVERLAP_S,
+    TRANSCRIBE_CHUNK_RETRIES,
+    TRANSCRIBE_CHUNK_SECONDS,
+    TRANSCRIBE_MAX_WORKERS,
+    get_transcription_timeout_s,
 )
 from .prompts import (
     CHAT_SYSTEM_PROMPT,
     SECTION_PROMPTS,
     SIFRA_PERSONA,
+    SOURCE_CLEANUP_FORMAT,
+    SOURCE_CLEANUP_PROMPT,
     TRANSCRIPT_FORMAT,
     TRANSCRIPT_PROMPT,
 )
+from .providers import ProviderAdapter, ProviderError, build_provider, is_transient_error
+from .textutils import (
+    chunk_text,
+    clean_extracted_text,
+    clean_markdown,
+    quiz_answer_distribution,
+    shuffle_quiz_options,
+)
 
-MAX_PARALLEL_PARTS = 6
-SEGMENT_SECONDS = 900           # ~15 min per part for more even parallel work
-SMALL_FILE_BYTES = 24 * 1024 * 1024
+logger = logging.getLogger("sifra.ai")
+
+MAX_PARALLEL_PARTS = TRANSCRIBE_MAX_WORKERS   # max 4 transcription workers
 POLL_INTERVAL_S = 0.5
 RETRIES_PER_MODEL = 2
+FILE_READY_TIMEOUT_S = DEFAULT_TRANSCRIBE_TIMEOUT_S
+TRANSCRIBE_HTTP_TIMEOUT_MS = int(FILE_READY_TIMEOUT_S * 1000)
+# Backwards-compatible alias: chunks are 4 minutes (240 s) with a 2 s overlap.
+SEGMENT_SECONDS = TRANSCRIBE_CHUNK_SECONDS
 
 
 class SifraError(Exception):
@@ -50,18 +71,23 @@ class SifraError(Exception):
 
 
 FRIENDLY = {
-    "NOT_CONFIGURED": "Sifra One is not set up yet. Add a model key in the app settings "
-                      "(GEMINI_API_KEY) and try again.",
+    "NOT_CONFIGURED": NOT_CONNECTED_MESSAGE,
     "AUDIO_UNREADABLE": "This recording could not be read. Try a different MP3, WAV, "
                         "M4A or AAC file.",
-    "AUDIO_TIMEOUT": "The recording took too long to process. Try a shorter file.",
+    "AUDIO_TIMEOUT": "A recording section took too long to process after automatic retries. "
+                     "Check your connection and try again, or split very long recordings "
+                     "into shorter files.",
+    "TRANSCRIBE_FAILED": "A recording section could not be transcribed after automatic "
+                         "retries. Please try again, or try a shorter or clearer recording.",
     "EMPTY_RESPONSE": "Sifra One returned an empty draft. Please try again.",
-    "GENERIC": "Sifra One could not prepare this recording. Please try again.",
+    "GENERIC": "Sifra One could not finish that request. Please try again.",
 }
 
 
 def friendly_error(exc: BaseException) -> str:
     if isinstance(exc, SifraError):
+        return exc.message
+    if isinstance(exc, ProviderError):
         return exc.message
     text = str(exc).lower()
     if any(t in text for t in ("connection", "timed out", "timeout", "network")):
@@ -73,20 +99,62 @@ def friendly_error(exc: BaseException) -> str:
 class EngineConfig:
     api_keys: Sequence[str]
     models: Sequence[str]
-    llm_provider: str = "gemini"
-    openrouter_api_key: str = ""
-    openrouter_models: Sequence[str] = OPENROUTER_DEFAULT_MODELS
     transcription_provider: str = "gemini"
+    transcription_models: Sequence[str] | None = None
+    provider: str = "gemini"
+
+
+@dataclass
+class CleanupResult:
+    """Outcome of AI-assisted source cleanup. Raw source text is always kept by the caller."""
+
+    text: str
+    used_ai: bool
+    warning: str = ""
+
+
+def merge_transcript_parts(parts: Sequence[str], max_overlap_words: int = 40) -> str:
+    """Stitch ordered chunk transcripts, removing the repeated words from the 2 s overlap.
+
+    Chunks were split with a small overlap so words at the boundary are never dropped. That
+    means the end of section N and the start of section N+1 can contain the same phrase; this
+    removes the duplicate suffix/prefix (up to ``max_overlap_words`` words) before joining.
+    """
+    def norm(word: str) -> str:
+        return re.sub(r"^[^\w]+|[^\w]+$", "", word.lower())
+
+    merged = ""
+    for raw in parts:
+        part = (raw or "").strip()
+        if not part:
+            continue
+        if not merged:
+            merged = part
+            continue
+        merged_words = merged.split()
+        part_words = part.split()
+        limit = min(int(max_overlap_words), len(merged_words), len(part_words))
+        overlap = 0
+        for k in range(limit, 0, -1):
+            tail = [norm(w) for w in merged_words[-k:]]
+            head = [norm(w) for w in part_words[:k]]
+            if any(head) and tail == head:
+                overlap = k
+                break
+        remainder = " ".join(part_words[overlap:]).strip()
+        if remainder:
+            merged = merged.rstrip() + "\n\n" + remainder
+    return merged.strip()
 
 
 class SifraEngine:
     def __init__(self, config: EngineConfig):
         self.keys = list(config.api_keys)
         self.models = list(config.models)
-        self.llm_provider = (config.llm_provider or "gemini").lower()
-        self.openrouter_api_key = (config.openrouter_api_key or "").strip()
-        self.openrouter_models = list(config.openrouter_models or OPENROUTER_DEFAULT_MODELS)
+        self.provider_name = (getattr(config, "provider", "") or "gemini").lower()
         self.transcription_provider = (config.transcription_provider or "gemini").lower()
+        t_models = list(getattr(config, "transcription_models", None) or [])
+        self.transcription_models = t_models or list(self.models)
 
     # ------------------------------------------------------------------ plumbing
     @property
@@ -95,8 +163,6 @@ class SifraEngine:
 
     @property
     def generation_configured(self) -> bool:
-        if self.llm_provider == "openrouter":
-            return bool(self.openrouter_api_key)
         return bool(self.keys)
 
     @property
@@ -111,17 +177,27 @@ class SifraEngine:
             http_options=types.HttpOptions(api_version="v1beta", timeout=timeout_ms),
         )
 
-    def _with_key(self, op: Callable[[genai.Client], str | dict], timeout_ms: int = 120_000):
+    def _as_provider(self, client_or_provider) -> ProviderAdapter:
+        if isinstance(client_or_provider, ProviderAdapter):
+            return client_or_provider
+        return build_provider(self.provider_name, client_or_provider)
+
+    def _with_key(self, op: Callable[[ProviderAdapter], str | dict], timeout_ms: int = 120_000):
         """Run `op` with each key in turn; the first success wins."""
         if not self.keys:
             raise SifraError("NOT_CONFIGURED", FRIENDLY["NOT_CONFIGURED"])
         last: BaseException | None = None
         for key in self.keys:
             try:
-                return op(self._client(key, timeout_ms))
+                provider = build_provider(self.provider_name, self._client(key, timeout_ms))
+                return op(provider)
             except SifraError as exc:
                 if exc.code in {"AUDIO_UNREADABLE"}:
                     raise
+                last = exc
+            except ProviderError as exc:
+                if exc.code == "AUDIO_UNREADABLE":
+                    raise SifraError("AUDIO_UNREADABLE", exc.message) from exc
                 last = exc
             except Exception as exc:  # network / quota / invalid key -> next key
                 last = exc
@@ -129,175 +205,275 @@ class SifraEngine:
         raise last
 
     def _generate(
-        self, client: genai.Client, contents, max_tokens: int, temperature: float = 0.2
+        self, client, contents, max_tokens: int, temperature: float = 0.2
     ) -> str:
         """Model fallback chain + exponential backoff with jitter on transient errors."""
+        provider = self._as_provider(client)
         last: BaseException | None = None
         for model in self.models:
             for attempt in range(RETRIES_PER_MODEL):
                 try:
-                    response = client.models.generate_content(
-                        model=model,
-                        contents=contents,
-                        config=types.GenerateContentConfig(
-                            system_instruction=SIFRA_PERSONA,
-                            temperature=temperature,
-                            max_output_tokens=max_tokens,
-                        ),
+                    text = provider.generate(
+                        model,
+                        contents,
+                        system_instruction=SIFRA_PERSONA,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
                     )
-                    text = (response.text or "").strip()
                     if text:
                         return text
                     last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
                     break  # empty -> try next model rather than retrying
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - classified below
                     last = exc
-                    msg = str(exc).lower()
-                    transient = any(
-                        t in msg for t in ("429", "500", "502", "503", "504", "unavailable",
-                                           "overloaded", "deadline", "timeout", "reset")
-                    )
-                    if not transient:
+                    if not is_transient_error(exc):
                         break
-                    time.sleep(min(8.0, (2 ** attempt) + random.random()))
-        assert last is not None
+                    if attempt + 1 < RETRIES_PER_MODEL:
+                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
+        if last is None:
+            last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
         raise last
 
     # ------------------------------------------------------------------ audio
-    @staticmethod
-    def _wait_ready(client: genai.Client, name: str, timeout_s: int = 900):
-        started = time.monotonic()
-        while time.monotonic() - started < timeout_s:
-            current = client.files.get(name=name)
-            state = getattr(current.state, "name", str(current.state))
-            if state == "ACTIVE":
-                return current
-            if state == "FAILED":
-                raise SifraError("AUDIO_UNREADABLE", FRIENDLY["AUDIO_UNREADABLE"])
-            time.sleep(POLL_INTERVAL_S)
-        raise SifraError("AUDIO_TIMEOUT", FRIENDLY["AUDIO_TIMEOUT"])
+    def _transcribe_file(
+        self,
+        client,
+        path: str,
+        mime_type: str,
+        display_name: str,
+        note: str,
+        timeout_s: float | None = None,
+    ) -> str:
+        """Upload one chunk, transcribe it with the fastest available Flash model, clean up.
 
-    def _transcribe_file(self, client, path: str, mime_type: str, display_name: str, note: str) -> str:
-        """Upload one file (files are scoped to a credential), transcribe, always delete the copy."""
-        uploaded = None
-        try:
-            uploaded = client.files.upload(
-                file=path,
-                config=types.UploadFileConfig(mime_type=mime_type, display_name=display_name[:180]),
+        The whole model fallback for this chunk shares one ``timeout_s`` deadline (90 s by
+        default). Each model gets only the time that remains, so a slow first model cannot
+        multiply the per-chunk budget.
+        """
+        provider = self._as_provider(client)
+        budget = float(timeout_s or FILE_READY_TIMEOUT_S)
+        deadline = time.monotonic() + max(0.05, budget)
+        prompt = f"{TRANSCRIPT_PROMPT}{note}\n\n{TRANSCRIPT_FORMAT}"
+        last: BaseException | None = None
+        for model in self.transcription_models:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                last = SifraError("AUDIO_TIMEOUT", FRIENDLY["AUDIO_TIMEOUT"])
+                break
+            try:
+                text = provider.upload_and_transcribe(
+                    model,
+                    path,
+                    mime_type=mime_type,
+                    display_name=display_name or "recording",
+                    prompt=prompt,
+                    system_instruction=SIFRA_PERSONA,
+                    max_tokens=MAX_TOKENS["transcript"],
+                    timeout_s=remaining,
+                )
+                if text:
+                    return text
+                last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
+            except ProviderError as exc:
+                if exc.code == "AUDIO_UNREADABLE":
+                    raise SifraError("AUDIO_UNREADABLE", exc.message) from exc
+                last = exc
+                if exc.code == "AUDIO_TIMEOUT":
+                    break
+            except Exception as exc:  # noqa: BLE001 - try the next model/key
+                last = exc
+        if last is None:
+            last = SifraError("TRANSCRIBE_FAILED", FRIENDLY["TRANSCRIBE_FAILED"])
+        raise last
+
+    @staticmethod
+    def _chunk_failure(exc: BaseException | None, chunk_no: int, total: int,
+                       attempts: int) -> SifraError:
+        label = f"Section {chunk_no} of {total}" if total > 1 else "The recording"
+        if isinstance(exc, SifraError) and exc.code == "AUDIO_UNREADABLE":
+            return exc
+        msg = (getattr(exc, "message", "") or str(exc) or "").lower()
+        code = getattr(exc, "code", "")
+        timed_out = code == "AUDIO_TIMEOUT" or any(
+            t in msg for t in ("timeout", "timed out", "deadline")
+        )
+        if timed_out:
+            return SifraError(
+                "AUDIO_TIMEOUT",
+                f"{label} took too long to process after {attempts} attempt"
+                f"{'s' if attempts != 1 else ''}. Check your connection and try again.",
             )
-            if not uploaded.name:
-                raise SifraError("AUDIO_UNREADABLE", FRIENDLY["AUDIO_UNREADABLE"])
-            ready = self._wait_ready(client, uploaded.name)
-            if not ready.uri or not ready.mime_type:
-                raise SifraError("AUDIO_UNREADABLE", FRIENDLY["AUDIO_UNREADABLE"])
-            contents = [
-                types.Part.from_uri(file_uri=ready.uri, mime_type=ready.mime_type),
-                f"{TRANSCRIPT_PROMPT}{note}\n\n{TRANSCRIPT_FORMAT}",
-            ]
-            return self._generate(client, contents, MAX_TOKENS["transcript"])
-        finally:
-            if uploaded is not None and uploaded.name:
-                try:
-                    client.files.delete(name=uploaded.name)
-                except Exception:
-                    pass
+        return SifraError(
+            "TRANSCRIBE_FAILED",
+            f"{label} could not be transcribed after {attempts} attempt"
+            f"{'s' if attempts != 1 else ''}. Please retry; if it keeps failing, try a shorter or "
+            "clearer recording.",
+        )
+
+    def _transcribe_chunk(self, path: str, mime_type: str, display_name: str, note: str,
+                          index: int, total: int, timeout_s: float) -> str:
+        """One chunk: 90 s timeout per attempt, up to 3 attempts with exponential backoff."""
+        attempts = max(1, int(TRANSCRIBE_CHUNK_RETRIES))
+        last: BaseException | None = None
+        for attempt in range(1, attempts + 1):
+            deadline = time.monotonic() + timeout_s
+            try:
+                def op(provider):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.05:
+                        raise SifraError("AUDIO_TIMEOUT", FRIENDLY["AUDIO_TIMEOUT"])
+                    text = self._transcribe_file(
+                        provider, path, mime_type, display_name, note, timeout_s=remaining
+                    )
+                    if time.monotonic() > deadline:
+                        raise SifraError("AUDIO_TIMEOUT", FRIENDLY["AUDIO_TIMEOUT"])
+                    return text
+
+                return self._with_key(op, timeout_ms=max(1000, int(timeout_s * 1000)))
+            except SifraError as exc:
+                if exc.code == "AUDIO_UNREADABLE":
+                    raise
+                last = exc
+            except Exception as exc:  # noqa: BLE001 - retried with backoff
+                last = exc
+            if attempt < attempts:
+                time.sleep(min(8.0, float(2 ** (attempt - 1))) + random.random() * 0.25)
+        raise self._chunk_failure(last, index + 1, total, attempts)
 
     def transcribe(self, path: str, mime_type: str, display_name: str, suffix: str = "",
-                   duration: float | None = None, progress: dict | None = None) -> str:
-        """Large-file strategy: with ffmpeg, long/large recordings are compressed to mono 16 kHz
-        (speech-grade, ~20x smaller) and cut into ~15 min parts that are transcribed in parallel,
-        then stitched back in order. Without ffmpeg the original file is sent as-is."""
-        workdir = tempfile.mkdtemp(prefix="sifra_seg_")
-        try:
-            segs = prepare_segments(path, workdir, duration)
-            total = len(segs)
+                   duration: float | None = None, progress: dict | None = None,
+                   timeout_s: float | None = None) -> str:
+        """Fast, reliable Voice-to-Text pipeline.
+
+        1. FFmpeg converts the recording to mono 16 kHz 32 kbps MP3 (speech grade, small upload).
+        2. Recordings longer than 4 minutes are split into ordered 4-minute chunks with a
+           2-second overlap so words at boundaries are never dropped.
+        3. Chunks are transcribed in parallel (at most 4 workers) using the fastest Gemini
+           Flash model, each with its own 90-second timeout and up to 3 exponential-backoff
+           retries.
+        4. Chunk transcripts are stitched back in order and the overlap is de-duplicated.
+
+        ``progress`` receives real-time stage updates: converting -> splitting -> transcribing
+        (done/total) -> stitching -> done. ``timeout_s`` overrides the per-chunk timeout.
+        """
+        per_chunk = float(timeout_s or get_transcription_timeout_s())
+        workdir = tempfile.mkdtemp(prefix="sifra_tr_")
+        lock = threading.Lock()
+
+        def set_progress(**values) -> None:
             if progress is not None:
-                progress.update(done=0, total=total)
+                with lock:
+                    progress.update(values)
+
+        try:
+            set_progress(stage="converting", done=0, total=1, chunk=0)
+            speech_path, converted, speech_duration = convert_to_speech_mp3(path, workdir, duration)
+            speech_mime = "audio/mpeg" if converted else mime_type
+
+            set_progress(stage="splitting", done=0, total=1, chunk=0)
+            chunk_paths = split_audio_chunks(
+                speech_path,
+                workdir,
+                speech_duration,
+                chunk_seconds=TRANSCRIBE_CHUNK_SECONDS,
+                overlap_s=TRANSCRIBE_CHUNK_OVERLAP_S,
+            )
+            total = max(1, len(chunk_paths))
+            set_progress(stage="transcribing", done=0, total=total, chunk=1)
 
             def one(i: int) -> str:
-                seg_path, seg_mime = segs[i]
-                note = (f"\n\nThis recording is part {i + 1} of {total} of one continuous lecture; "
-                        "transcribe only what is in this part." if total > 1 else "")
-                text = self._with_key(
-                    lambda c: self._transcribe_file(c, seg_path, seg_mime or mime_type, display_name, note),
-                    timeout_ms=900_000,
+                note = (
+                    f"\n\nThis audio is section {i + 1} of {total} of one continuous recording. "
+                    "Transcribe only what is in this section; do not add headings or labels."
+                    if total > 1 else ""
                 )
-                if progress is not None:
-                    progress["done"] = progress.get("done", 0) + 1
+                text = self._transcribe_chunk(
+                    chunk_paths[i], speech_mime, display_name, note, i, total, per_chunk
+                )
+                with lock:
+                    if progress is not None:
+                        progress["done"] = int(progress.get("done", 0)) + 1
+                        progress["chunk"] = min(total, int(progress["done"]) + 1)
                 return text
 
             if total == 1:
                 parts = [one(0)]
             else:
-                with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_PARTS, total)) as pool:
+                workers = max(1, min(MAX_PARALLEL_PARTS, total))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
                     parts = list(pool.map(one, range(total)))
-            return "\n\n".join(p.strip() for p in parts if p.strip())
+
+            set_progress(stage="stitching", total=total)
+            if total == 1:
+                merged = (parts[0] if parts else "").strip()
+            else:
+                merged = merge_transcript_parts(parts)
+            set_progress(stage="done", done=total, total=total)
+            return merged
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
-    def _generate_openrouter(
-        self,
-        messages: list[dict[str, str]],
-        system_prompt: str,
-        max_tokens: int,
-        temperature: float = 0.2,
-    ) -> str:
-        if not self.openrouter_api_key:
-            raise SifraError(
-                "NOT_CONFIGURED",
-                "OpenRouter is selected, but OPENROUTER_API_KEY is not set in secrets or environment.",
+    # ------------------------------------------------------------------ source cleanup
+    def clean_source(self, text: str, on_progress: Callable[[int, int], None] | None = None) -> CleanupResult:
+        """AI-assisted cleanup of extracted source text, grounded in the original.
+
+        Deterministic cleanup (`clean_extracted_text`) always runs first. When Gemini is
+        configured, long text is split into ordered chunks and each chunk is cleaned with a
+        strict fidelity prompt. If AI cleanup fails or returns suspiciously short text for a
+        chunk, the locally cleaned original for that chunk is kept and a warning is returned so
+        the caller can show it. Raw source text is never discarded by this method.
+        """
+        base = clean_extracted_text(text)
+        if not base:
+            return CleanupResult("", False, "No readable text to clean.")
+        if len(base) < 40:
+            return CleanupResult(base, False, "")
+        if not self.generation_configured:
+            return CleanupResult(
+                base, False,
+                "AI cleanup was skipped because Google Gemini is not connected yet. "
+                "Local text cleanup was applied.",
             )
-        headers = {
-            "Authorization": f"Bearer {self.openrouter_api_key}",
-            "Content-Type": "application/json",
-            "X-Title": "Sifra One",
-        }
-        payload_messages = [{"role": "system", "content": system_prompt}, *messages]
-        last: BaseException | None = None
-        for model in self.openrouter_models:
-            for attempt in range(RETRIES_PER_MODEL):
-                try:
-                    resp = requests.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers=headers,
-                        json={
-                            "model": model,
-                            "messages": payload_messages,
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                        },
-                        timeout=120,
+        chunks = chunk_text(base, CLEANUP_CHUNK_CHARS)
+        to_clean = chunks[:CLEANUP_MAX_CHUNKS]
+        overflow = chunks[CLEANUP_MAX_CHUNKS:]
+        cleaned_parts: list[str] = []
+        used_ai = False
+        warnings: list[str] = []
+        if overflow:
+            warnings.append(
+                f"Long source: AI cleanup covered the first {CLEANUP_MAX_CHUNKS} sections; "
+                "the remaining text was kept with local cleanup only."
+            )
+        for idx, chunk in enumerate(to_clean):
+            if on_progress is not None:
+                on_progress(idx + 1, len(to_clean))
+            prompt = f"{SOURCE_CLEANUP_PROMPT}\n\nText:\n{chunk}\n\n{SOURCE_CLEANUP_FORMAT}"
+            try:
+                out = self._with_key(
+                    lambda c: self._generate(c, prompt, MAX_TOKENS["cleanup"], temperature=0.0)
+                )
+                out = clean_markdown(out)
+                if len(out) < max(40, int(len(chunk) * 0.5)):
+                    warnings.append(
+                        "AI cleanup returned unusually short text for one section; the locally "
+                        "cleaned original was kept for that section."
                     )
-                    if resp.status_code in (429, 500, 502, 503, 504):
-                        last = SifraError("TRANSIENT", f"OpenRouter returned HTTP {resp.status_code} for {model}.")
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-                        continue
-                    if resp.status_code in (401, 403):
-                        raise SifraError("NOT_CONFIGURED", "OpenRouter rejected OPENROUTER_API_KEY. Check your key and try again.")
-                    if resp.status_code == 402:
-                        raise SifraError("QUOTA", "OpenRouter returned payment/credit required for this model. Choose a free or funded model.")
-                    resp.raise_for_status()
-                    data = resp.json()
-                    text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                    text = text.strip()
-                    if text:
-                        return text
-                    last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
-                    break
-                except SifraError as exc:
-                    if exc.code in {"NOT_CONFIGURED", "QUOTA"}:
-                        raise
-                    last = exc
-                    break
-                except Exception as exc:
-                    last = exc
-                    msg = str(exc).lower()
-                    if any(t in msg for t in ("timeout", "connection", "reset")):
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-                        continue
-                    break
-        assert last is not None
-        raise last
+                    cleaned_parts.append(chunk)
+                else:
+                    cleaned_parts.append(out)
+                    used_ai = True
+            except Exception as exc:  # noqa: BLE001 - surfaced as a warning, source is kept
+                warnings.append(
+                    f"AI cleanup failed ({friendly_error(exc)}). The locally cleaned text was kept "
+                    "for the remaining sections."
+                )
+                cleaned_parts.extend(to_clean[idx:])
+                break
+        if overflow:
+            cleaned_parts.extend(overflow)
+        result = clean_extracted_text("\n\n".join(part.strip() for part in cleaned_parts if part.strip()))
+        return CleanupResult(result, used_ai, " ".join(dict.fromkeys(warnings)))
 
     # ------------------------------------------------------------------ text sections
     def generate_section(self, section: str, transcript: str, notes: str | None = None) -> str:
@@ -307,53 +483,51 @@ class SifraEngine:
         if notes and notes.strip():
             extra = ("\n\nTeacher-edited lecture notes (authoritative; where they differ from the "
                      f"transcript, follow the notes):\n{notes}")
-        text = f"{prompt}\n\nLecture transcript:\n{transcript}{extra}\n\n{fmt}"
-        if self.llm_provider == "openrouter":
-            return self._generate_openrouter([{"role": "user", "content": text}], SIFRA_PERSONA, MAX_TOKENS[section])
-        return self._with_key(lambda c: self._generate(c, text, MAX_TOKENS[section]))
+        payload = f"{prompt}\n\nTeacher-approved lecture source:\n{transcript}{extra}\n\n{fmt}"
+        out = self._with_key(lambda c: self._generate(c, payload, MAX_TOKENS[section]))
+        if section == "quizzes":
+            # Programmatic answer-position randomization (never rely on the LLM prompt alone).
+            out = shuffle_quiz_options(clean_markdown(out))
+            logger.info("Quiz answer-position distribution: %s", quiz_answer_distribution(out))
+        return out
 
     def chat(self, messages: list[dict[str, str]], context: str) -> str:
         """Answer a teacher chat turn grounded in the canonical transcript and materials."""
         system_prompt = f"{CHAT_SYSTEM_PROMPT}\n\n{context}" if context else CHAT_SYSTEM_PROMPT
-        if self.llm_provider == "openrouter":
-            return self._generate_openrouter(messages, system_prompt, MAX_TOKENS["chat"], temperature=0.3)
 
-        # Gemini: format conversation history cleanly into contents with system_instruction
-        formatted = []
-        for m in messages:
-            role = "model" if m.get("role") == "assistant" else "user"
-            formatted.append(types.Content(role=role, parts=[types.Part.from_text(text=m.get("content", ""))]))
+        formatted = [
+            types.Content(
+                role="model" if m.get("role") == "assistant" else "user",
+                parts=[types.Part.from_text(text=m.get("content", ""))],
+            )
+            for m in messages
+        ]
 
-        def _op(client: genai.Client) -> str:
+        def _op(client) -> str:
+            provider = self._as_provider(client)
             last: BaseException | None = None
             for model in self.models:
                 for attempt in range(RETRIES_PER_MODEL):
                     try:
-                        response = client.models.generate_content(
-                            model=model,
-                            contents=formatted,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                temperature=0.3,
-                                max_output_tokens=MAX_TOKENS["chat"],
-                            ),
+                        text = provider.generate(
+                            model,
+                            formatted,
+                            system_instruction=system_prompt,
+                            max_tokens=MAX_TOKENS["chat"],
+                            temperature=0.3,
                         )
-                        text = (response.text or "").strip()
                         if text:
                             return text
                         last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
                         break
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - classified below
                         last = exc
-                        msg = str(exc).lower()
-                        transient = any(
-                            t in msg for t in ("429", "500", "502", "503", "504", "unavailable",
-                                               "overloaded", "deadline", "timeout", "reset")
-                        )
-                        if not transient:
+                        if not is_transient_error(exc):
                             break
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-            assert last is not None
+                        if attempt + 1 < RETRIES_PER_MODEL:
+                            time.sleep(min(8.0, (2 ** attempt) + random.random()))
+            if last is None:
+                last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
             raise last
 
         return self._with_key(_op)
@@ -370,13 +544,11 @@ class SifraEngine:
             return
 
         system_prompt = f"{CHAT_SYSTEM_PROMPT}\n\n{context}" if context else CHAT_SYSTEM_PROMPT
-        if self.llm_provider == "openrouter":
-            yield from self._stream_openrouter(messages, system_prompt, MAX_TOKENS["chat"], temperature=0.3)
-            return
-
         formatted = [
-            types.Content(role="model" if m.get("role") == "assistant" else "user",
-                          parts=[types.Part.from_text(text=m.get("content", ""))])
+            types.Content(
+                role="model" if m.get("role") == "assistant" else "user",
+                parts=[types.Part.from_text(text=m.get("content", ""))],
+            )
             for m in messages
         ]
         if not self.keys:
@@ -384,120 +556,36 @@ class SifraEngine:
 
         last: BaseException | None = None
         for key in self.keys:
-            client = self._client(key, 900_000)
+            provider = build_provider(self.provider_name, self._client(key, 300_000))
             for model in self.models:
                 for attempt in range(RETRIES_PER_MODEL):
                     try:
-                        stream = client.models.generate_content_stream(
-                            model=model,
-                            contents=formatted,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                temperature=0.3,
-                                max_output_tokens=MAX_TOKENS["chat"],
-                            ),
-                        )
                         produced = False
-                        for chunk in stream:
-                            text = getattr(chunk, "text", "") or ""
-                            if text:
-                                produced = True
-                                yield text
+                        for text in provider.stream(
+                            model,
+                            formatted,
+                            system_instruction=system_prompt,
+                            max_tokens=MAX_TOKENS["chat"],
+                            temperature=0.3,
+                        ):
+                            produced = True
+                            yield text
                         if produced:
                             return
                         last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
                         break
                     except Exception as exc:  # noqa: BLE001 - surfaced after all fallbacks
                         last = exc
-                        msg = str(exc).lower()
-                        transient = any(
-                            t in msg for t in ("429", "500", "502", "503", "504", "unavailable",
-                                               "overloaded", "deadline", "timeout", "reset")
-                        )
-                        if not transient:
+                        if produced:
+                            # Text was already streamed to the teacher: retrying another model
+                            # would duplicate the partial reply, so surface the error instead.
+                            raise
+                        if not is_transient_error(exc):
                             break
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-        assert last is not None
-        raise last
-
-    def _stream_openrouter(
-        self,
-        messages: list[dict[str, str]],
-        system_prompt: str,
-        max_tokens: int,
-        temperature: float = 0.3,
-    ) -> Iterator[str]:
-        if not self.openrouter_api_key:
-            raise SifraError(
-                "NOT_CONFIGURED",
-                "OpenRouter is selected, but OPENROUTER_API_KEY is not set in secrets or environment.",
-            )
-        headers = {
-            "Authorization": f"Bearer {self.openrouter_api_key}",
-            "Content-Type": "application/json",
-            "X-Title": "Sifra One",
-        }
-        payload_messages = [{"role": "system", "content": system_prompt}, *messages]
-        last: BaseException | None = None
-        for model in self.openrouter_models:
-            for attempt in range(RETRIES_PER_MODEL):
-                try:
-                    resp = requests.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers=headers,
-                        json={
-                            "model": model,
-                            "messages": payload_messages,
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                            "stream": True,
-                        },
-                        timeout=120,
-                        stream=True,
-                    )
-                    if resp.status_code in (429, 500, 502, 503, 504):
-                        last = SifraError("TRANSIENT", f"OpenRouter returned HTTP {resp.status_code} for {model}.")
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-                        continue
-                    if resp.status_code in (401, 403):
-                        raise SifraError("NOT_CONFIGURED", "OpenRouter rejected OPENROUTER_API_KEY. Check your key and try again.")
-                    if resp.status_code == 402:
-                        raise SifraError("QUOTA", "OpenRouter returned payment/credit required for this model. Choose a free or funded model.")
-                    resp.raise_for_status()
-                    produced = False
-                    for line in resp.iter_lines(decode_unicode=True):
-                        if not line:
-                            continue
-                        if line.startswith("data:"):
-                            data = line[5:].strip()
-                            if data == "[DONE]":
-                                break
-                            try:
-                                obj = json.loads(data)
-                            except json.JSONDecodeError:
-                                continue
-                            delta = ((obj.get("choices") or [{}])[0].get("delta") or {})
-                            text = delta.get("content") or ""
-                            if text:
-                                produced = True
-                                yield text
-                    if produced:
-                        return
-                    last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
-                    break
-                except SifraError as exc:
-                    if exc.code in {"NOT_CONFIGURED", "QUOTA"}:
-                        raise
-                    last = exc
-                    break
-                except Exception as exc:
-                    last = exc
-                    msg = str(exc).lower()
-                    if any(t in msg for t in ("timeout", "connection", "reset")):
-                        time.sleep(min(8.0, (2 ** attempt) + random.random()))
-                        continue
-                    break
-        assert last is not None
+                        if attempt + 1 < RETRIES_PER_MODEL:
+                            time.sleep(min(8.0, (2 ** attempt) + random.random()))
+        if last is None:
+            last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
         raise last
 
     def generate_sections(
@@ -530,11 +618,15 @@ class SifraEngine:
         return results
 
     def generate_materials(self, transcript: str, on_done=None, poll=None) -> dict[str, str]:
-        return self.generate_sections({s: (transcript, None) for s in ("notes", "summary", "flashcards", "quizzes")},
-                                      on_done=on_done, poll=poll)
+        return self.generate_sections(
+            {s: (transcript, None) for s in ("notes", "summary", "flashcards", "quizzes")},
+            on_done=on_done, poll=poll,
+        )
+
 
 # Sentinel used to detect chat monkeypatches in tests / the mock runner.
 _CHAT_ORIGINAL = SifraEngine.chat
+
 
 # ---------------------------------------------------------------------- ffmpeg helpers
 def have_ffmpeg() -> bool:
@@ -542,23 +634,15 @@ def have_ffmpeg() -> bool:
 
 
 def prepare_segments(path: str, workdir: str, duration: float | None) -> list[tuple[str, str | None]]:
-    """[(file, mime_or_None)]. Falls back to the untouched original on any problem."""
-    exe = ffmpeg_exe()
-    size = os.path.getsize(path)
-    if not exe or (size < SMALL_FILE_BYTES and (duration or 0) < SEGMENT_SECONDS):
-        return [(path, None)]
-    pattern = os.path.join(workdir, "part_%03d.mp3")
-    # Video audio is already extracted as compact 48 kbps mono MP3. Splitting it with a
-    # stream copy avoids a second full decode/encode pass, which is a large win for long videos.
-    if path.lower().endswith("_extracted.mp3"):
-        audio_args = ["-map", "0:a:0", "-c:a", "copy"]
-    else:
-        audio_args = ["-map", "0:a:0", "-ac", "1", "-ar", "16000", "-b:a", "48k"]
-    cmd = [exe, "-v", "error", "-y", "-i", path, "-vn", *audio_args,
-           "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-reset_timestamps", "1", pattern]
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, timeout=3 * 3600)
-        parts = sorted(glob.glob(os.path.join(workdir, "part_*.mp3")))
-        return [(p, "audio/mpeg") for p in parts if os.path.getsize(p) > 0] or [(path, None)]
-    except Exception:
-        return [(path, None)]
+    """Backwards-compatible helper: [(chunk_file, mime)] from the speech MP3 conversion.
+
+    The full pipeline lives in ``SifraEngine.transcribe``; this wrapper is handy for tests
+    and diagnostics.
+    """
+    speech_path, converted, speech_duration = convert_to_speech_mp3(path, workdir, duration)
+    chunks = split_audio_chunks(
+        speech_path, workdir, speech_duration,
+        chunk_seconds=TRANSCRIBE_CHUNK_SECONDS, overlap_s=TRANSCRIBE_CHUNK_OVERLAP_S,
+    )
+    mime = "audio/mpeg" if converted or len(chunks) > 1 else None
+    return [(p, mime) for p in chunks]

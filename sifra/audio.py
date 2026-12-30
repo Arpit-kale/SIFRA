@@ -123,7 +123,7 @@ def _peaks_wav(path: str, bins: int) -> tuple[np.ndarray, float] | None:
 
 
 def extract_audio_from_video(video_path: str, digest: str, workdir: str) -> str:
-    """Extract a mono 16 kHz MP3 audio track from a video file using FFmpeg."""
+    """Extract a speech-grade mono 16 kHz 32 kbps MP3 track from a video using FFmpeg."""
     exe = ffmpeg_exe()
     if not exe:
         raise RuntimeError("FFmpeg is required to extract audio from video files.")
@@ -131,15 +131,116 @@ def extract_audio_from_video(video_path: str, digest: str, workdir: str) -> str:
     out = os.path.join(workdir, f"{digest[:24]}_extracted.mp3")
     if os.path.exists(out) and os.path.getsize(out) > 0:
         return out
-    # One fast pass to speech-grade audio. 48 kbps mono is plenty for transcription and
-    # keeps long recordings small for faster Gemini uploads; -threads 0 uses all cores.
+    # One fast pass to speech-grade audio: mono, 16 kHz, 32 kbps keeps long recordings tiny
+    # for faster uploads; -threads 0 uses all cores.
     cmd = [exe, "-v", "error", "-y", "-i", video_path, "-map", "0:a:0", "-vn",
-           "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "48k",
+           "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k",
            "-threads", "0", out]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     if proc.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
         raise RuntimeError("Could not extract an audio track from this video file.")
     return out
+
+
+def convert_to_speech_mp3(path: str, workdir: str, duration: float | None = None) -> tuple[str, bool, float | None]:
+    """Convert an audio/video file to mono 16 kHz 32 kbps MP3 before upload.
+
+    Returns ``(audio_path, converted, duration_s)``. When FFmpeg is unavailable or conversion
+    fails the untouched original is returned so transcription can still be attempted.
+    """
+    if not duration:
+        duration = _duration_mutagen(path) or _duration_ffprobe(path)
+    if path.lower().endswith(("_extracted.mp3", "_speech.mp3")):
+        # Already speech-grade (video extracted / cached conversion): never re-encode.
+        return path, path.lower().endswith(".mp3"), duration
+    exe = ffmpeg_exe()
+    if not exe:
+        return path, False, duration
+    os.makedirs(workdir, exist_ok=True)
+    out = os.path.join(workdir, "speech.mp3")
+    cmd = [exe, "-v", "error", "-y", "-i", path, "-vn", "-map", "0:a:0",
+           "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k",
+           "-threads", "0", out]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3 * 3600)
+    except Exception:
+        return path, False, duration
+    if proc.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+        try:
+            if os.path.exists(out):
+                os.unlink(out)
+        except OSError:
+            pass
+        return path, False, duration
+    return out, True, duration
+
+
+def chunk_plan(
+    duration: float | None,
+    chunk_seconds: float = 240,
+    overlap_s: float = 2,
+) -> list[tuple[float, float]]:
+    """Ordered (start, end) plan for 4-minute chunks with a 2-second overlap.
+
+    Example: 10 minutes with 240 s chunks and 2 s overlap -> (0, 240), (238, 478), (476, 600).
+    """
+    if not duration or duration <= 0:
+        return [(0.0, None)]  # type: ignore[list-item]
+    chunk = max(1.0, float(chunk_seconds))
+    overlap = max(0.0, min(float(overlap_s), chunk - 1.0))
+    duration = float(duration)
+    if duration <= chunk:
+        return [(0.0, round(duration, 3))]
+    step = chunk - overlap
+    plan: list[tuple[float, float]] = []
+    start = 0.0
+    while start < duration - 0.05:
+        end = min(duration, start + chunk)
+        plan.append((round(start, 3), round(end, 3)))
+        if end >= duration - 0.05:
+            break
+        start += step
+    return plan
+
+
+def split_audio_chunks(
+    speech_path: str,
+    workdir: str,
+    duration: float | None,
+    chunk_seconds: float = 240,
+    overlap_s: float = 2,
+) -> list[str]:
+    """Split speech-grade audio into ordered overlapping chunk files.
+
+    Falls back to ``[speech_path]`` (single chunk) when FFmpeg is unavailable, the recording
+    is not longer than one chunk, or splitting fails for any reason.
+    """
+    plan = chunk_plan(duration, chunk_seconds, overlap_s)
+    exe = ffmpeg_exe()
+    if len(plan) <= 1 or not exe:
+        return [speech_path]
+    os.makedirs(workdir, exist_ok=True)
+    is_mp3 = speech_path.lower().endswith(".mp3")
+    outputs: list[str] = []
+    for idx, (start, end) in enumerate(plan):
+        if end is None:
+            return [speech_path]
+        length = max(0.1, float(end) - float(start))
+        out = os.path.join(workdir, f"chunk_{idx:03d}.mp3")
+        if is_mp3:
+            codec = ["-c:a", "copy"]
+        else:
+            codec = ["-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k"]
+        cmd = [exe, "-v", "error", "-y", "-ss", f"{float(start):.3f}", "-t", f"{length:.3f}",
+               "-i", speech_path, "-vn", *codec, "-avoid_negative_ts", "make_zero", out]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        except Exception:
+            return [speech_path]
+        if proc.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
+            return [speech_path]
+        outputs.append(out)
+    return outputs or [speech_path]
 
 
 def make_preview(path: str, digest: str, workdir: str) -> str | None:

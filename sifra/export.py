@@ -391,3 +391,50 @@ def export_markdown(p: ExportPayload) -> bytes:
         parts.append(f"\n---\n\n## {TAB_META[tab].export_label}\n")
         parts.append(p.documents.get(tab, "").strip() + "\n")
     return "\n".join(parts).encode("utf-8")
+
+
+def export_txt(p: ExportPayload) -> bytes:
+    """Plain-text export of the approved learning material (one clearly titled section per view)."""
+    _require_approval(p)
+    lines = [
+        p.topic,
+        "=" * len(p.topic),
+        f"Source: {p.source_name}",
+        f"Prepared: {_date_label(p.date)}",
+        "Status: Reviewed and approved by the teacher",
+        "",
+    ]
+    for tab in TABS:
+        content = p.documents.get(tab, "").strip()
+        if not content:
+            continue
+        label = TAB_META[tab].export_label
+        lines += ["", "-" * 64, label.upper(), "-" * 64, "", strip_markdown(content).strip(), ""]
+    return "\n".join(lines).strip().encode("utf-8") + b"\n"
+
+
+def export_json(p: ExportPayload) -> bytes:
+    """Structured JSON export: metadata + Markdown and plain text for every approved section."""
+    import json
+
+    _require_approval(p)
+    sections = []
+    for tab in TABS:
+        content = p.documents.get(tab, "").strip()
+        sections.append({
+            "id": tab,
+            "title": TAB_META[tab].export_label,
+            "description": TAB_META[tab].description,
+            "markdown": content,
+            "text": strip_markdown(content).strip(),
+        })
+    payload = {
+        "schema": "sifra-one.learning-material.v1",
+        "topic": p.topic,
+        "source": p.source_name,
+        "prepared": p.date.date().isoformat(),
+        "status": "approved",
+        "approved_by_teacher": bool(p.approved),
+        "sections": sections,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"

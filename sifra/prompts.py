@@ -24,9 +24,27 @@ NOTES_PROMPT = (
     "ambiguous terms or unclear statements for teacher review."
 )
 REVISION_PROMPT = (
-    "Create a multiple-choice quiz based on the key concepts in this lecture. Every question "
-    "must have exactly four options (A–D), one unambiguously correct answer, and plausible "
-    "distractors. Test understanding rather than trivia."
+    "Create a multiple-choice quiz based strictly on the key concepts in the source material. "
+    "Every question must have exactly four options (A–D), exactly one unambiguously correct "
+    "answer, and three meaningful, plausible distractors that reflect common misconceptions "
+    "(never joke options or obviously wrong throwaways). Test understanding rather than trivia. "
+    "Vary the position of the correct answer naturally across questions — do not always place it "
+    "first or second; the correct answer should appear in different positions (A, B, C, D)."
+)
+
+SOURCE_CLEANUP_PROMPT = (
+    "Clean the following text that was extracted from a webpage, uploaded document, or lecture "
+    "transcript so a teacher can review it. Stay strictly faithful to the original: keep the same "
+    "wording, facts, language, and order of ideas. Fix only line breaks, spacing, broken "
+    "hyphenation, punctuation, and obvious speech-to-text or OCR errors. Remove leftover website "
+    "navigation, cookie notices, share buttons, ad labels, or repeated headers/footers if any are "
+    "present. Do NOT summarise, shorten, paraphrase, rewrite in your own words, add new facts, or "
+    "drop substantive content. Keep headings as Markdown headings and lists as Markdown lists. "
+    "If a word or sentence is unclear, leave it unchanged rather than guessing."
+)
+SOURCE_CLEANUP_FORMAT = (
+    "Return only the cleaned text, without commentary, preamble, or code fences. "
+    "Preserve paragraph breaks. Do not add a title unless one was already present."
 )
 
 FLASHCARDS_PROMPT = (
@@ -57,11 +75,13 @@ REVISION_FORMAT = (
     'B) Second option\n'
     'C) Third option\n'
     'D) Fourth option\n\n'
-    '**Correct answer:** B\n'
-    '**Explanation:** One or two sentences explaining why B is correct and why the other '
-    'options are not.\n\n'
+    '**Correct answer:** [one letter from A–D]\n'
+    '**Explanation:** One or two sentences explaining why that option is correct and why the '
+    'other options are not, referring to the option text rather than its letter.\n\n'
     'Provide 5–8 questions. Do not add a separate answer key; keep each answer and explanation '
-    'directly beneath its question.'
+    'directly beneath its question. Vary the correct answer letter across A, B, C, and D from '
+    'question to question; do not reuse the same position repeatedly. The answer letters will '
+    'also be shuffled programmatically, so each question must remain valid in any option order.'
 )
 FLASHCARDS_FORMAT = (
     'Return polished Markdown only, without code fences. Begin with a level-two heading, '
@@ -208,7 +228,7 @@ CHAT_COMMANDS: tuple[dict[str, str], ...] = (
         "label": "Quiz",
         "icon": ":material/forum:",
         "description": "Extra practice questions",
-        "prompt": "Create 5 multiple-choice questions based strictly on the lecture. Each question must have four options (A–D), one correct answer, and a short explanation of the correct answer.",
+        "prompt": "Create 5 multiple-choice questions based strictly on the lecture. Each question must have four options (A–D), exactly one correct answer, plausible distractors, and a short explanation of the correct answer. Vary the correct answer position across A, B, C, and D.",
     },
     {
         "cmd": "/flashcards",

@@ -17,8 +17,12 @@ WAVEFORM_REMAINING = "#d8d3c8"
 
 
 def h(s: str) -> str:
-    """Collapse an HTML snippet to one line (Markdown treats indented lines as code)."""
-    return "".join(line.strip() for line in s.strip().splitlines())
+    """Collapse an HTML snippet to one line (Markdown treats indented lines as code).
+
+    Lines are joined with a single space so prose wrapped across source lines never
+    loses the word break between them (e.g. "transcript\\nis" -> "transcript is").
+    """
+    return " ".join(line.strip() for line in s.strip().splitlines())
 
 
 def esc(s: str) -> str:
@@ -328,6 +332,27 @@ background:var(--paper);border-color:var(--line);box-shadow:0 1px 2px rgba(60,45
 .st-key-chat_main [data-testid="stChatInput"]{border-color:var(--line-strong);border-radius:12px;background:#fff;}
 .st-key-chat_main [data-testid="stChatInput"]:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(184,74,36,.1);}
 .st-key-chat_main [data-testid="stChatInput"] textarea{font-size:12.5px!important;}
+.st-key-chat_main [data-testid="stChatInput"]{position:sticky;bottom:.4rem;z-index:5;}
+[class*="st-key-chat_thread_"] button{justify-content:flex-start!important;text-align:left!important;font-size:11px!important;
+min-height:2.1rem!important;padding:.38rem .55rem!important;}
+[class*="st-key-chat_thread_"] button p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left!important;}
+[class*="st-key-chat_quick_"] button{font-size:10.5px!important;min-height:2.15rem!important;padding:.38rem .55rem!important;
+justify-content:center!important;background:var(--surface-2)!important;}
+[class*="st-key-chat_quick_"] button p{font-size:10.5px!important;white-space:normal!important;line-height:1.25!important;text-align:center!important;}
+.st-key-chat_ctx .eyebrow{margin-top:.35rem;}
+
+/* ---------- flashcards ---------- */
+.flash-meter{display:flex;justify-content:space-between;gap:1rem;align-items:center;border:1px solid var(--line);
+background:var(--surface-2);border-radius:9px;padding:.6rem .8rem;margin:.15rem 0 .95rem;font-size:10.5px;color:var(--muted);}
+.flash-meter b{color:var(--ink);font-weight:700;}
+.flash-card{border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,#fff 0%,#fdfbf7 100%);
+padding:1rem 1.1rem;min-height:150px;display:flex;flex-direction:column;justify-content:center;gap:.55rem;
+box-shadow:0 1px 2px rgba(60,45,32,.04);margin:.35rem 0 .45rem;}
+.flash-card.back{background:var(--accent-soft);border-color:var(--accent-line);}
+.flash-label{font-size:8.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--soft);}
+.flash-side{font-size:13px;line-height:1.6;color:var(--ink);font-weight:500;}
+.flash-side.answer{font-family:var(--heading);font-size:18px;font-weight:500;line-height:1.35;color:#7b3217;}
+.flash-review-nav{display:flex;gap:.5rem;align-items:center;justify-content:space-between;margin:.35rem 0 .25rem;}
 
 /* ---------- pipeline ---------- */
 .pl-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:.85rem;}
@@ -485,39 +510,51 @@ def sidebar_footer(version: str = "") -> str:
 
 
 PHASES = [
-    ("verify", "Audio upload & verification", "Your recording is checked before anything begins.",
-     "Reading and verifying the recording.", "The recording is clear and ready."),
-    ("transcribe", "Speech transcription", "Every spoken idea will be captured in full.",
-     "Listening closely and capturing the words.", "A complete transcript is ready to review."),
-    ("compose", "Sifra One content processing", "Notes, summary, flashcards, and quizzes follow.",
-     "Organising the lecture into learning material.", "All four views have been prepared."),
-    ("review", "Ready for teacher review", "Your edits and approval come last.",
-     "The material is ready for your considered review.", "Reviewed and approved by the teacher."),
+    ("source", "Source & extraction", "Add text, a link, a PDF, or a voice recording.",
+     "Extracting and cleaning the source text.", "Source text is ready."),
+    ("edit", "Teacher edit & approval", "Review or edit the source text.",
+     "Review or edit the extracted text, then save and approve it.",
+     "Source approved by the teacher."),
+    ("generate", "On-demand generation", "Choose only the learning material you need.",
+     "Choose and generate only the material you need.",
+     "Selected learning material is ready."),
+    ("review", "Review & export", "Approve the material before exporting.",
+     "Review the material, then approve it for export.", "Reviewed and approved by the teacher."),
 ]
 
 
 def phase_state(key: str, stage: str, approved: bool, failed: str | None) -> str:
-    if stage in ("empty",):
+    if stage in ("empty", ""):
         return "pending"
     if stage == "error" and failed:
-        order = {"verify": 0, "transcribe": 1, "compose": 2, "review": 3}
-        fi, ki = order[failed], order[key]
+        order = {"source": 0, "extract": 0, "verify": 0, "transcribe": 0,
+                 "edit": 1, "generate": 2, "compose": 2, "review": 3}
+        fi = order.get(failed, 0)
+        ki = {"source": 0, "edit": 1, "generate": 2, "review": 3}[key]
         return "error" if ki == fi else ("complete" if ki < fi else "pending")
-    if key == "verify":
-        return "active" if stage == "verifying" else "complete"
-    if key == "transcribe":
-        return {"selected": "pending", "verifying": "pending", "transcribing": "active"}.get(stage, "complete")
-    if key == "compose":
-        if stage in ("selected", "verifying", "transcribing"):
-            return "pending"
-        return "active" if stage == "composing" else "complete"
-    if stage == "ready":
-        return "complete" if approved else "active"
+    if key == "source":
+        return "complete" if stage in ("review_source", "source_ready", "generating", "ready") else "pending"
+    if key == "edit":
+        if stage == "review_source":
+            return "active"
+        if stage in ("source_ready", "generating", "ready"):
+            return "complete"
+        return "pending"
+    if key == "generate":
+        if stage in ("source_ready", "generating"):
+            return "active"
+        if stage == "ready":
+            return "complete"
+        return "pending"
+    if key == "review":
+        if stage == "ready":
+            return "complete" if approved else "active"
+        return "pending"
     return "pending"
 
 
 def pipeline(stage: str, approved: bool, failed: str | None) -> str:
-    working = stage in ("verifying", "transcribing", "composing")
+    working = stage in ("generating", "verifying", "transcribing", "composing")
     if stage == "ready" and approved:
         pill, cls = "Review complete", "ok"
     elif stage == "ready":
@@ -526,8 +563,10 @@ def pipeline(stage: str, approved: bool, failed: str | None) -> str:
         pill, cls = "Paused", "err"
     elif working:
         pill, cls = "In progress", "warn"
-    elif stage == "selected":
-        pill, cls = "Ready to begin", ""
+    elif stage == "review_source":
+        pill, cls = "Source ready for edit", "warn"
+    elif stage == "source_ready":
+        pill, cls = "Source approved", ""
     else:
         pill, cls = "Not started", ""
     steps = []
@@ -538,7 +577,7 @@ def pipeline(stage: str, approved: bool, failed: str | None) -> str:
         steps.append(f'<div class="pl-step {s}"><div class="pl-dot"><span>{mark}</span></div>'
                      f'<div><div class="pl-label">{label}</div><div class="pl-desc">{desc}</div></div></div>')
     return h(f"""<div class="pl-head"><div><div class="eyebrow">Preparation journey</div>
-      <div class="pl-title">From listening to learning</div></div><span class="chip {cls}">{pill}</span></div>
+      <div class="pl-title">From source to learning</div></div><span class="chip {cls}">{pill}</span></div>
       {''.join(steps)}""")
 
 
@@ -560,10 +599,10 @@ def empty_state(has_file: bool, error: str | None) -> str:
         return h(f"""<div class="empty err"><div class="empty-card">
           <div class="empty-head"><span class="eyebrow">Preparation paused</span>
           <span class="chip err">{icon("alert", 11)} Needs attention</span></div>
-          <div class="empty-title">That recording needs another look.</div>
+          <div class="empty-title">That source needs another look.</div>
           <p class="empty-lead">{esc(error)}</p>
           <div class="empty-foot">{icon("arrow-right", 12)}
-          {'Use “Try preparing again” in the source panel.' if has_file else 'Choose a new recording to begin again.'}</div>
+          {'Check the message in the source panel and try again.' if has_file else 'Add a source in the left panel to begin again.'}</div>
           </div></div>""")
     rows = "".join(
         f'<div class="empty-item"><div class="ic">{icon(m.icon, 14)}</div>'
@@ -574,21 +613,23 @@ def empty_state(has_file: bool, error: str | None) -> str:
       <div class="empty-head"><span class="eyebrow">Your document workspace</span>
       <span class="chip">{len(TABS)} outputs</span></div>
       <div class="empty-title">Four views, one source.</div>
-      <p class="empty-lead">Add a recording or paste text. Sifra One prepares a first draft for your review — nothing is exported until you approve it.</p>
+      <p class="empty-lead">Add text, a web link, a PDF, or a voice transcript. Review the source, then generate only the material you need — one output per button, with nothing exported until you approve it.</p>
       <div class="empty-grid">{rows}</div>
       <div class="empty-foot">{icon("upload", 12)}
-      {'File ready — prepare the material' if has_file else 'Waiting for a recording or transcript'}</div>
+      {'Source ready — choose a generate button in the source panel' if has_file else 'Waiting for a source in the left panel'}</div>
       </div></div>""")
 
 
 def processing_state(stage: str, elapsed: float, done: set[str], from_cache: bool = False, detail: str = "") -> str:
     titles = {
-        "verifying": ("Phase 01 · Verification", "Reading your <em>lecture in.</em>",
-                      "Sifra One is checking the recording before anything begins."),
+        "verifying": ("Phase 01 · Verification", "Reading your <em>source in.</em>",
+                      "Sifra One is checking the source before anything begins."),
         "transcribing": ("Phase 02 · Transcription", "Listening for <em>every idea.</em>",
                          "Sifra One is moving through the recording carefully, preserving the lecture's natural language and flagging anything uncertain."),
         "composing": ("Phase 03 · Composition", "Shaping your <em>learning material.</em>",
                       "The transcript is ready. Notes, summary, flashcards, and quizzes are being prepared in parallel."),
+        "generating": ("Phase 03 · Generation", "Shaping your <em>selected material.</em>",
+                       "Sifra One is generating only the view you requested from your approved source text."),
     }
     eb, title, lead = titles.get(stage, titles["transcribing"])
     chips = ""

@@ -1,12 +1,15 @@
 """Dev-only launcher: runs app.py with the Gemini engine replaced by canned responses.
    streamlit run tests/mock_run.py"""
-import os, runpy, sys, time
+import os, runpy, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from unittest.mock import patch
 
+from sifra.ai import CleanupResult
+from sifra.textutils import clean_extracted_text
+
 os.environ.setdefault("GEMINI_API_KEY", "mock")
-os.environ.setdefault("SIFRA_CACHE_DIR", "/tmp/sifra_mock_cache")
+os.environ.setdefault("SIFRA_CACHE_DIR", str(Path(tempfile.gettempdir()) / "sifra_mock_cache"))
 TRANSCRIPT = (
     "Good morning everyone. Today we are going to study photosynthesis, the process by which plants convert light energy "
     "into chemical energy. Chlorophyll in the chloroplast absorbs light, mostly in the red and blue wavelengths.\n\n"
@@ -174,6 +177,11 @@ If heat reduces photosynthetic rate, crop yields may shift under warming. The le
 
 def fake_transcribe(self, *a, **k):
     time.sleep(2); return TRANSCRIPT
+def fake_clean_source(self, text, on_progress=None):
+    base = clean_extracted_text(text)
+    if on_progress is not None:
+        on_progress(1, 1)
+    return CleanupResult(base, False, "")
 def fake_section(self, s, t, n=None):
     time.sleep({"notes": 3, "summary": 1.5, "flashcards": 1.8, "quizzes": 2}[s]); return MATS[s]
 def fake_chat(self, messages, context):
@@ -185,6 +193,7 @@ def fake_chat(self, messages, context):
             "\n\nIt is generated from the loaded lecture transcript for interface testing.")
 
 with patch("sifra.ai.SifraEngine.transcribe", fake_transcribe), \
+     patch("sifra.ai.SifraEngine.clean_source", fake_clean_source), \
      patch("sifra.ai.SifraEngine.generate_section", fake_section), \
      patch("sifra.ai.SifraEngine.chat", fake_chat):
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "app.py"), run_name="__main__")

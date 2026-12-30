@@ -1,4 +1,8 @@
-"""Central configuration, tab metadata and environment handling."""
+"""Central configuration, tab metadata and environment handling.
+
+Google Gemini is the single AI provider. All provider calls go through the adapter layer in
+``sifra.providers`` so a different provider can be added later without touching app logic.
+"""
 from __future__ import annotations
 
 import os
@@ -45,7 +49,7 @@ class TabMeta:
 
 TAB_META: dict[str, TabMeta] = {
     "notes": TabMeta(
-        "Notes", "Notes", "Organised for study and revision", "file-text",
+        "Notes", "Notes", "Structured, topic-wise study notes", "file-text",
         "Structured Lecture Notes", "Organised for study",
     ),
     "summary": TabMeta(
@@ -53,11 +57,11 @@ TAB_META: dict[str, TabMeta] = {
         "Lecture Summary", "The central ideas",
     ),
     "flashcards": TabMeta(
-        "Flashcards", "Flashcards", "Key concepts for active recall", "layers",
+        "Flashcards", "Flashcards", "Concept / answer cards for active recall", "layers",
         "Lecture Flashcards", "Key concepts for recall",
     ),
     "quizzes": TabMeta(
-        "Quizzes", "Quizzes", "Multiple-choice practice with answer explanations", "list-checks",
+        "Quizzes", "Quizzes", "Comprehension MCQs with answer explanations", "list-checks",
         "Lecture Quizzes", "Multiple-choice review",
     ),
 }
@@ -67,17 +71,18 @@ GENERIC_HEADINGS = {
     "summary", "lecture flashcards", "lecture quiz", "revision questions",
 }
 
-# Same default model chain as the original app; override with GEMINI_MODELS.
+# ------------------------------------------------------------------ provider & models
+# Google Gemini is the single generation/transcription provider.
+# Override the generation chain with GEMINI_MODELS (comma separated).
 DEFAULT_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
-
-LLM_PROVIDERS = ("gemini", "openrouter")
-TRANSCRIPTION_PROVIDERS = ("gemini",)
-OPENROUTER_DEFAULT_MODELS = (
-    "google/gemini-2.0-flash-exp:free",
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "qwen/qwen-2.5-72b-instruct:free",
-    "openai/gpt-4o-mini",
+# Transcription uses the fastest Flash tier first, then falls back to the generation chain.
+DEFAULT_TRANSCRIPTION_MODELS = (
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash-lite",
 )
+PROVIDERS = ("gemini",)
+TRANSCRIPTION_PROVIDERS = PROVIDERS
 
 # Token budgets per generated section (mirrors the original service).
 MAX_TOKENS = {
@@ -86,8 +91,52 @@ MAX_TOKENS = {
     "summary": 4_096,
     "flashcards": 4_096,
     "quizzes": 4_096,
+    "cleanup": 8_192,
     "chat": 4_096,
 }
+
+# User-facing text shown whenever no Gemini key is available. Never expose internal env names.
+NOT_CONNECTED_MESSAGE = (
+    "Sifra One is not connected to Google Gemini yet. Ask your workspace administrator to "
+    "connect a Gemini API key in the app settings, then refresh this page."
+)
+
+# ------------------------------------------------------------------ source ingestion
+# Text documents accepted as a source file alongside pasted text.
+TEXT_DOC_EXTENSIONS = (".txt", ".md", ".markdown")
+PDF_EXTENSIONS = (".pdf",)
+MAX_TEXT_DOC_MB = 5
+PDF_MAX_MB = 50
+PDF_MAX_PAGES = 300
+# Average chars/page below this triggers the OCR fallback for scanned PDFs.
+PDF_OCR_MIN_CHARS_PER_PAGE = 30
+
+# URL ingestion: fetch limits + long-article handling.
+URL_TIMEOUT_S = 20
+URL_MAX_BYTES = 5 * 1024 * 1024
+MAX_SOURCE_CHARS = 400_000
+# Long articles/documents are cleaned in ordered chunks (low token usage on 10+ page reads).
+CLEANUP_CHUNK_CHARS = 12_000
+CLEANUP_MAX_CHUNKS = 24
+
+# ------------------------------------------------------------------ uploads
+# Mirrors server.maxUploadSize in .streamlit/config.toml (Streamlit enforces it in MB).
+UPLOAD_LIMIT_MB = 200
+DEFAULT_MAX_AUDIO_MB = UPLOAD_LIMIT_MB
+MAX_AUDIO_MB_CAP = 102400
+
+# ------------------------------------------------------------------ voice-to-text
+# FFmpeg converts every recording to speech-grade mono 16 kHz 32 kbps MP3 before upload.
+TRANSCRIBE_SAMPLE_RATE = 16000
+TRANSCRIBE_BITRATE = "32k"
+# Recordings longer than 4 minutes are split into ordered 4-minute chunks with a 2-second
+# overlap, transcribed in parallel (max 4 workers) and stitched back in order.
+TRANSCRIBE_CHUNK_SECONDS = 240
+TRANSCRIBE_CHUNK_OVERLAP_S = 2
+TRANSCRIBE_MAX_WORKERS = 4
+# Each chunk gets its own timeout + up to 3 attempts with exponential backoff.
+DEFAULT_TRANSCRIBE_TIMEOUT_S = 90
+TRANSCRIBE_CHUNK_RETRIES = 3
 
 
 def _secret(name: str) -> str:
@@ -118,9 +167,26 @@ def get_models() -> tuple[str, ...]:
     return DEFAULT_MODELS
 
 
-def get_llm_provider() -> str:
-    val = _secret("LLM_PROVIDER").lower()
-    return val if val in LLM_PROVIDERS else "gemini"
+def get_available_models() -> tuple[str, ...]:
+    """Gemini-only model list for the settings dropdown (configured models, de-duplicated)."""
+    return tuple(dict.fromkeys(m for m in get_models() if m.strip()))
+
+
+def get_transcription_models() -> tuple[str, ...]:
+    """Fast Flash-tier chain for Voice-to-Text, falling back to the generation chain."""
+    raw = _secret("GEMINI_TRANSCRIPTION_MODELS")
+    if raw:
+        models = [m.strip() for m in raw.split(",") if m.strip()]
+    else:
+        models = [*DEFAULT_TRANSCRIPTION_MODELS, *get_models()]
+    if not models:
+        models = list(DEFAULT_MODELS)
+    return tuple(dict.fromkeys(models))
+
+
+def get_provider_name() -> str:
+    val = _secret("SIFRA_PROVIDER").lower()
+    return val if val in PROVIDERS else "gemini"
 
 
 def get_transcription_provider() -> str:
@@ -128,25 +194,21 @@ def get_transcription_provider() -> str:
     return val if val in TRANSCRIPTION_PROVIDERS else "gemini"
 
 
-def get_openrouter_api_key() -> str:
-    return _secret("OPENROUTER_API_KEY")
-
-
-def get_openrouter_models() -> tuple[str, ...]:
-    raw = _secret("OPENROUTER_MODELS") or _secret("OPENROUTER_MODEL")
-    if raw:
-        models = tuple(m.strip() for m in raw.split(",") if m.strip())
-        if models:
-            return models
-    return OPENROUTER_DEFAULT_MODELS
+def get_transcription_timeout_s() -> int:
+    """Per-chunk timeout (seconds) for Voice-to-Text, configurable via TRANSCRIBE_TIMEOUT_S."""
+    try:
+        value = int(float(_secret("TRANSCRIBE_TIMEOUT_S") or DEFAULT_TRANSCRIBE_TIMEOUT_S))
+        return max(10, min(value, 600))
+    except ValueError:
+        return DEFAULT_TRANSCRIBE_TIMEOUT_S
 
 
 def get_max_audio_mb() -> int:
     try:
-        value = int(float(_secret("MAX_AUDIO_MB") or 102400))
-        return max(1, min(value, 102400))
+        value = int(float(_secret("MAX_AUDIO_MB") or DEFAULT_MAX_AUDIO_MB))
+        return max(1, min(value, MAX_AUDIO_MB_CAP))
     except ValueError:
-        return 102400
+        return DEFAULT_MAX_AUDIO_MB
 
 
 def cache_enabled() -> bool:

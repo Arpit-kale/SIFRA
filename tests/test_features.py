@@ -533,10 +533,6 @@ def _load_and_approve_source(at):
 def test_landing_theme_toggle_and_dashboard_entry(tmp_path, monkeypatch):
     at = _sifra_app(tmp_path, monkeypatch)
     assert at.session_state["page"] == "landing" and at.session_state["page_nav"] == "landing"
-    landing_text = "\n".join(str(m.value) for m in at.markdown)
-    for needle in ("Sifra", "Careers", "Contact", "karthik@ir-ideate.com", "IR Ideate OPC Pvt Ltd",
-                   "CIN: U85500MH2023OPC415822", "Open Sifra workspace"):
-        assert needle in landing_text, needle
     assert any(b.key == "landing_enter" for b in at.button)
     assert any(b.key == "landing_theme_btn" for b in at.button)
 

@@ -2968,10 +2968,12 @@ def workspace_page(engine: SifraEngine) -> None:
 
 
 def render_landing() -> None:
+    from sifra import react_landing
+
     ss = st.session_state
     st.markdown(
         '<style>'
-        '.st-key-landing_cta{display:flex;justify-content:center;padding:24px 0 40px;width:100%!important;position:relative;z-index:10;}'
+        '.st-key-landing_cta{display:flex;justify-content:center;padding:16px 0 32px;width:100%!important;position:relative;z-index:10;}'
         '.st-key-landing_cta button{border-radius:999px!important;min-height:44px!important;padding:0 24px!important;'
         'background:var(--ld-accent,#F59E0B)!important;color:#0B0F19!important;border:none!important;font-weight:700!important;'
         'box-shadow:0 8px 24px rgba(245,158,11,.25)!important;transition:transform .2s ease,box-shadow .2s ease!important;}'
@@ -2980,7 +2982,7 @@ def render_landing() -> None:
         '</style>',
         unsafe_allow_html=True,
     )
-    st.markdown(site.landing_html(ui._logo_data_uri()), unsafe_allow_html=True)
+    react_landing.render_react_landing(theme=ss.theme, logo_uri=ui._logo_data_uri(), height=860)
     with st.container(key="landing_theme"):
         label = ":material/light_mode:" if ss.theme == "dark" else ":material/dark_mode:"
         if st.button(label, key="landing_theme_btn",

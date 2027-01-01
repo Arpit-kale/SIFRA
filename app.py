@@ -2969,12 +2969,17 @@ def workspace_page(engine: SifraEngine) -> None:
 
 def render_landing() -> None:
     ss = st.session_state
-    st.markdown('<style>'
-                '.st-key-landing_cta{position:fixed;bottom:18px;right:18px;z-index:78;width:auto!important;}'
-                '.st-key-landing_cta button{border-radius:999px!important;min-height:44px!important;padding:0 20px!important;'
-                'background:linear-gradient(135deg,#132E63,#1E4288)!important;color:#fff!important;border:none!important;'
-                'box-shadow:0 10px 26px rgba(15,35,80,.28)!important;}'
-                '</style>', unsafe_allow_html=True)
+    st.markdown(
+        '<style>'
+        '.st-key-landing_cta{display:flex;justify-content:center;padding:24px 0 40px;width:100%!important;position:relative;z-index:10;}'
+        '.st-key-landing_cta button{border-radius:999px!important;min-height:44px!important;padding:0 24px!important;'
+        'background:var(--ld-accent,#F59E0B)!important;color:#0B0F19!important;border:none!important;font-weight:700!important;'
+        'box-shadow:0 8px 24px rgba(245,158,11,.25)!important;transition:transform .2s ease,box-shadow .2s ease!important;}'
+        '.st-key-landing_cta button:hover{transform:translateY(-2px)!important;box-shadow:0 12px 28px rgba(245,158,11,.35)!important;}'
+        '.st-key-landing_cta button:active{transform:scale(0.98)!important;}'
+        '</style>',
+        unsafe_allow_html=True,
+    )
     st.markdown(site.landing_html(ui._logo_data_uri()), unsafe_allow_html=True)
     with st.container(key="landing_theme"):
         label = ":material/light_mode:" if ss.theme == "dark" else ":material/dark_mode:"

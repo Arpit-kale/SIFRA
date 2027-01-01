@@ -271,3 +271,60 @@ def delete_chat_thread(thread_id: str) -> bool:
     except OSError:
         pass
     return False
+
+
+# ------------------------------------------------------------------ saved prompts
+def _prompts_path() -> Path:
+    return CACHE_DIR / "saved_prompts.json"
+
+
+def list_saved_prompts() -> list[dict]:
+    try:
+        path = _prompts_path()
+        if not path.exists():
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return []
+        records = [r for r in data if isinstance(r, dict) and r.get("prompt")]
+        records.sort(key=lambda r: float(r.get("saved_at") or 0), reverse=True)
+        return records
+    except Exception:
+        return []
+
+
+def save_prompt(title: str, prompt: str) -> dict:
+    """Persist a reusable prompt for the AI assistant (deduplicated by prompt text)."""
+    clean_prompt = re.sub(r"\s+", " ", str(prompt or "")).strip()
+    clean_title = re.sub(r"\s+", " ", str(title or "")).strip()[:80] or "Saved prompt"
+    rec = {"id": f"pr_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}", "title": clean_title,
+           "prompt": clean_prompt[:4000], "saved_at": time.time()}
+    rec["saved_at_iso"] = datetime.fromtimestamp(rec["saved_at"]).isoformat(timespec="seconds")
+    records = [r for r in list_saved_prompts() if str(r.get("prompt", "")).strip() != clean_prompt]
+    records.insert(0, rec)
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(records[:100], fh, ensure_ascii=False)
+        os.replace(tmp, _prompts_path())
+    except Exception as exc:
+        rec["save_error"] = str(exc)
+    return rec
+
+
+def delete_saved_prompt(prompt_id: str) -> bool:
+    safe = _safe_id(prompt_id)
+    records = list_saved_prompts()
+    kept = [r for r in records if r.get("id") != safe]
+    if len(kept) == len(records):
+        return False
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(kept, fh, ensure_ascii=False)
+        os.replace(tmp, _prompts_path())
+        return True
+    except Exception:
+        return False

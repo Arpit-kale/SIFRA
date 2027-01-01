@@ -1,0 +1,17 @@
+services:
+  sifra:
+    build: .
+    container_name: sifra
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      MEDIA_INBOX_DIR: /data/sifra_inbox
+      SIFRA_CACHE_DIR: /data/sifra_cache
+      SIFRA_CACHE: "1"
+    ports:
+      # Bound to localhost only; Caddy/Nginx terminates HTTPS on the public domain.
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./data/sifra_inbox:/data/sifra_inbox
+      - ./data/sifra_cache:/data/sifra_cache

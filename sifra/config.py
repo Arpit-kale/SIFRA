@@ -6,6 +6,7 @@ Google Gemini is the single AI provider. All provider calls go through the adapt
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 try:  # optional: load .env if python-dotenv is installed
@@ -93,21 +94,41 @@ MAX_TOKENS = {
     "quizzes": 4_096,
     "cleanup": 8_192,
     "chat": 4_096,
+    "quiz": 4_096,
+    "mindmap": 4_096,
 }
 
 # User-facing text shown whenever no Gemini key is available. Never expose internal env names.
 NOT_CONNECTED_MESSAGE = (
-    "Sifra One is not connected to Google Gemini yet. Ask your workspace administrator to "
+    "Sifra is not connected to Google Gemini yet. Ask your workspace administrator to "
     "connect a Gemini API key in the app settings, then refresh this page."
 )
+
+# ------------------------------------------------------------------ document intelligence
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+DOC_EXTENSIONS = (
+    ".pdf", ".docx", ".pptx", ".txt", ".md", ".markdown", ".csv", ".html", ".htm",
+    *IMAGE_EXTENSIONS,
+)
+MAX_LIBRARY_DOC_MB = 512
+MAX_DOC_CHARS = 300_000
+
+# ------------------------------------------------------------------ free open-source chat backend
+# Any OpenAI-compatible endpoint works: Ollama locally (free, open source), vLLM, LM Studio,
+# Hugging Face Inference Providers (free tier with a token) or another hosted open model.
+LOCAL_LLM_DEFAULT_BASE_URL = "http://localhost:11434/v1"
+LOCAL_LLM_DEFAULT_MODEL = "llama3.2"
+HF_DEFAULT_BASE_URL = "https://router.huggingface.co/v1"
+HF_DEFAULT_MODEL = "Qwen/Qwen2.5-7B-Instruct"
+CHAT_BACKENDS = ("auto", "local", "gemini")
 
 # ------------------------------------------------------------------ source ingestion
 # Text documents accepted as a source file alongside pasted text.
 TEXT_DOC_EXTENSIONS = (".txt", ".md", ".markdown")
 PDF_EXTENSIONS = (".pdf",)
 MAX_TEXT_DOC_MB = 5
-PDF_MAX_MB = 50
-PDF_MAX_PAGES = 300
+PDF_MAX_MB = 512
+PDF_MAX_PAGES = 600
 # Average chars/page below this triggers the OCR fallback for scanned PDFs.
 PDF_OCR_MIN_CHARS_PER_PAGE = 30
 
@@ -121,9 +142,13 @@ CLEANUP_MAX_CHUNKS = 24
 
 # ------------------------------------------------------------------ uploads
 # Mirrors server.maxUploadSize in .streamlit/config.toml (Streamlit enforces it in MB).
-UPLOAD_LIMIT_MB = 200
+# 102400 MB = 100 GiB covers very long/high-bitrate recordings. Streamlit buffers browser
+# uploads, so multi-GB files should use the server-side media inbox instead.
+UPLOAD_LIMIT_MB = 102400
 DEFAULT_MAX_AUDIO_MB = UPLOAD_LIMIT_MB
 MAX_AUDIO_MB_CAP = 102400
+DEFAULT_MEDIA_INBOX_DIR = "sifra_inbox"
+MEDIA_INBOX_MAX_FILES = 100
 
 # ------------------------------------------------------------------ voice-to-text
 # FFmpeg converts every recording to speech-grade mono 16 kHz 32 kbps MP3 before upload.
@@ -147,15 +172,89 @@ def _secret(name: str) -> str:
     try:
         import streamlit as st
 
-        return str(st.secrets.get(name, "")).strip()
+        raw = st.secrets.get(name, "")
+        if isinstance(raw, (list, tuple)):
+            return ",".join(str(item).strip() for item in raw if str(item).strip())
+        return str(raw).strip()
     except Exception:
         return ""
 
 
+def _split_key_list(raw: str) -> list[str]:
+    """Parse keys from comma/semicolon/whitespace-separated strings."""
+    if not raw:
+        return []
+    items = re.split(r"[\s,;]+", str(raw))
+    return [item.strip().strip("'\"") for item in items if item.strip().strip("'\"")]
+
+
 def get_api_keys() -> list[str]:
-    names = ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_FALLBACK")
-    keys = [k for k in (_secret(n) for n in names) if k]
-    return list(dict.fromkeys(keys))  # de-duplicate, keep order
+    """All configured Gemini keys, in priority order, de-duplicated.
+
+    Supported forms (mix and match):
+      - ``GEMINI_API_KEY`` plus ``GEMINI_API_KEY_1`` ... ``GEMINI_API_KEY_50``
+        (legacy ``GEMINI_API_KEY_2`` / ``GEMINI_API_KEY_FALLBACK`` still work)
+      - ``GEMINI_API_KEYS`` as a comma/newline/semicolon-separated list (or TOML list)
+        for any number of keys.
+    """
+    raw_keys: list[str] = []
+    raw_keys.extend(_split_key_list(_secret("GEMINI_API_KEYS")))
+    raw_keys.extend(_split_key_list(_secret("GEMINI_API_KEY")))
+    for index in range(1, 51):
+        raw_keys.extend(_split_key_list(_secret(f"GEMINI_API_KEY_{index}")))
+    raw_keys.extend(_split_key_list(_secret("GEMINI_API_KEY_FALLBACK")))
+    cleaned = [key for key in raw_keys if key]
+    return list(dict.fromkeys(cleaned))
+
+
+def get_media_inbox_dir() -> str:
+    """Folder for large recordings copied directly onto the server/mounted volume."""
+    raw = _secret("MEDIA_INBOX_DIR").strip()
+    return os.path.abspath(os.path.expanduser(raw or os.path.join(os.getcwd(), DEFAULT_MEDIA_INBOX_DIR)))
+
+
+def resolve_media_inbox_file(name: str) -> str | None:
+    """Resolve a filename inside the inbox only (no absolute paths or ``..`` escapes)."""
+    raw = str(name or "").strip().strip("'\"")
+    if not raw:
+        return None
+    root = os.path.realpath(get_media_inbox_dir())
+    candidate = os.path.realpath(os.path.join(root, raw))
+    try:
+        if os.path.commonpath([root, candidate]) != root or candidate == root:
+            return None
+    except ValueError:
+        return None
+    if not os.path.isfile(candidate):
+        return None
+    if os.path.splitext(candidate)[1].lower() not in MEDIA_EXTENSIONS:
+        return None
+    return candidate
+
+
+def list_media_inbox_files() -> list[dict]:
+    """List supported audio/video files waiting in the server inbox, newest first."""
+    root = get_media_inbox_dir()
+    entries: list[dict] = []
+    try:
+        with os.scandir(root) as iterator:
+            for entry in iterator:
+                if not entry.is_file():
+                    continue
+                if os.path.splitext(entry.name)[1].lower() not in MEDIA_EXTENSIONS:
+                    continue
+                try:
+                    stat = entry.stat()
+                except OSError:
+                    continue
+                entries.append({
+                    "name": entry.name, "size": int(stat.st_size), "mtime": float(stat.st_mtime),
+                    "path": entry.path,
+                })
+    except OSError:
+        return []
+    entries.sort(key=lambda item: (item["mtime"], item["name"]), reverse=True)
+    return entries[:MEDIA_INBOX_MAX_FILES]
 
 
 def get_models() -> tuple[str, ...]:
@@ -213,3 +312,36 @@ def get_max_audio_mb() -> int:
 
 def cache_enabled() -> bool:
     return _secret("SIFRA_CACHE").lower() not in {"0", "false", "off", "no"}
+
+
+def get_chat_backend() -> str:
+    """Preferred chat backend: auto (reachable local first, else Gemini), local, or gemini."""
+    val = _secret("SIFRA_CHAT_BACKEND").lower()
+    return val if val in CHAT_BACKENDS else "auto"
+
+
+def get_local_llm_config() -> dict[str, str]:
+    """Configuration for the free/open-source OpenAI-compatible chat endpoint.
+
+    Works with a local Ollama server out of the box, or a hosted open model (for example
+    Hugging Face Inference Providers) when a base URL / token is supplied.
+    """
+    hf_token = _secret("HF_TOKEN") or _secret("HUGGINGFACE_API_KEY")
+    base_url = _secret("LOCAL_LLM_BASE_URL")
+    model = _secret("LOCAL_LLM_MODEL")
+    api_key = _secret("LOCAL_LLM_API_KEY")
+    if not base_url and hf_token:
+        base_url = HF_DEFAULT_BASE_URL
+        model = model or HF_DEFAULT_MODEL
+        api_key = api_key or hf_token
+    if not base_url and _secret("OLLAMA_MODEL"):
+        base_url = LOCAL_LLM_DEFAULT_BASE_URL
+        model = model or _secret("OLLAMA_MODEL")
+    base_url = (base_url or LOCAL_LLM_DEFAULT_BASE_URL).rstrip("/")
+    model = model or LOCAL_LLM_DEFAULT_MODEL
+    return {
+        "base_url": base_url,
+        "model": model,
+        "api_key": api_key,
+        "source": "open-source endpoint",
+    }

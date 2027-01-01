@@ -1,4 +1,4 @@
-"""Sifra One Teacher Companion - Streamlit edition.
+"""Sifra - AI Teaching Workspace (Streamlit edition).
 
 Run:  streamlit run app.py
 """
@@ -18,15 +18,20 @@ from datetime import datetime
 
 import streamlit as st
 
-from sifra import __version__, audio, cache, ingest, ui
-from sifra.ai import FRIENDLY, EngineConfig, SifraEngine, SifraError, friendly_error, have_ffmpeg
+from sifra import assessment, audio, cache, compress, ingest, local_llm, mindmap, site, ui, voice_ui
+from sifra import documents as doclib
+from sifra.ai import (
+    FRIENDLY, KEY_POOL_MAX_WAIT_S, EngineConfig, SifraEngine, SifraError, friendly_error, have_ffmpeg,
+)
 from sifra.config import (
-    CLEANUP_CHUNK_CHARS, MEDIA_EXTENSIONS, MEDIA_MIME_BY_EXTENSION, NOT_CONNECTED_MESSAGE,
+    CHAT_BACKENDS, CLEANUP_CHUNK_CHARS, DOC_EXTENSIONS, LOCAL_LLM_DEFAULT_BASE_URL,
+    LOCAL_LLM_DEFAULT_MODEL, MEDIA_EXTENSIONS, MEDIA_MIME_BY_EXTENSION, NOT_CONNECTED_MESSAGE,
     TAB_META, TABS, TEXT_DOC_EXTENSIONS, TRANSCRIBE_CHUNK_OVERLAP_S, TRANSCRIBE_CHUNK_SECONDS,
     TRANSCRIBE_CHUNK_RETRIES, TRANSCRIBE_MAX_WORKERS, VIDEO_EXTENSIONS, TabMeta,
-    cache_enabled, get_api_keys, get_available_models, get_max_audio_mb, get_models,
-    get_provider_name, get_transcription_models, get_transcription_provider,
-    get_transcription_timeout_s,
+    cache_enabled, get_api_keys, get_available_models, get_chat_backend, get_local_llm_config,
+    get_max_audio_mb, get_models, get_provider_name, get_transcription_models,
+    get_transcription_provider, get_transcription_timeout_s, list_media_inbox_files,
+    resolve_media_inbox_file,
 )
 from sifra.export import (
     ExportPayload, export_docx, export_json, export_markdown, export_pdf, export_txt, file_stem,
@@ -39,28 +44,39 @@ from sifra.textutils import (
     transcript_paragraphs,
 )
 
-APP_LOGO = os.path.join(os.path.dirname(__file__), "Logo.jpg")
+APP_LOGO = os.path.join(os.path.dirname(__file__), "assets", "logo.png")
+if not os.path.exists(APP_LOGO):
+    APP_LOGO = os.path.join(os.path.dirname(__file__), "Logo.jpg")
 st.set_page_config(
-    page_title="Sifra One", page_icon=APP_LOGO, layout="wide",
+    page_title="Sifra - AI Teaching Workspace", page_icon=APP_LOGO, layout="wide",
     initial_sidebar_state="expanded",
 )
 ui.inject_css()
 
 MAX_HISTORY = 8
 MODES = ["Edit", "Split", "Preview"]
-PAGES = ("workspace", "transcription", "chat", "custom")
+PAGES = ("landing", "workspace", "transcription", "chat", "quiz", "documents", "mindmap", "custom")
 PAGE_LABELS = {
+    "landing": ":material/home: Home",
     "workspace": ":material/folder_open: Learning workspace",
     "transcription": ":material/mic: Voice-to-Text",
     "chat": ":material/forum: AI Chat",
+    "quiz": ":material/quiz: Quiz & Assessment",
+    "documents": ":material/library_books: Document Library",
+    "mindmap": ":material/hub: Mind Map Studio",
     "custom": ":material/auto_awesome: Custom commands",
 }
 NAV_ITEMS = (
     ("workspace", "Learning workspace", ":material/folder_open:"),
+    ("chat", "AI Assistant", ":material/forum:"),
+    ("quiz", "Quiz & Assessment", ":material/quiz:"),
+    ("documents", "Document Library", ":material/library_books:"),
+    ("mindmap", "Mind Map Studio", ":material/hub:"),
     ("transcription", "Voice-to-Text", ":material/mic:"),
-    ("chat", "AI Chat", ":material/forum:"),
     ("custom", "Custom commands", ":material/auto_awesome:"),
 )
+NAV_PRIMARY = ("workspace", "chat", "quiz", "documents", "mindmap")
+NAV_TOOLS = ("transcription", "custom")
 ALL_VIEWS = ("transcript", *TABS)
 VIEW_META: dict[str, TabMeta] = {
     "transcript": TabMeta(
@@ -100,7 +116,7 @@ def init_state() -> None:
     ss.pop("chat_history", None)
     ss.pop("ins_scope", None)
     defaults = dict(
-        page="workspace", page_nav="workspace",
+        page="landing", page_nav="landing", theme="light",
         # --- main tab: Text / URL / PDF workflow
         main_src_mode="text",
         source_kind="", source_title="", source_label="", source_hash="",
@@ -108,6 +124,28 @@ def init_state() -> None:
         source_approved=False, source_saved_at=None, source_warning="", source_dirty=False,
         source_uploader_nonce=0, source_view_mode="cleaned", pdf_skip_edit=False,
         text_source_input="", text_source_title="", source_url_input="",
+        source_compression="",
+        # --- dashboard prompt bar + quick upload
+        dash_prompt="", show_quick_upload=False, upload_note="", upload_compression="",
+        # --- AI assistant extras
+        chat_backend=get_chat_backend(), chat_docs=[], chat_last_voice="",
+        chat_voice_key=0, chat_saved_title="", chat_tts_open=False, chat_stream_error="",
+        # --- quiz & assessment studio
+        quiz_questions=[], quiz_markdown="", quiz_result=None, quiz_answers={},
+        quiz_types=["mcq", "short", "long"], quiz_count=5, quiz_difficulty="medium",
+        quiz_focus="", quiz_subject="", quiz_grade="", quiz_source_mode="workspace",
+        quiz_doc_id="", quiz_attempt_nonce=0, quiz_bank_query="", quiz_bank_type="",
+        quiz_use_ai_grade=False, quiz_saved_msg="",
+        # --- document library
+        lib_subject_filter="All", lib_grade_filter="All", lib_query="", lib_summary_doc="",
+        lib_summary_text="", lib_summary_points=[], lib_chat_query="", lib_chat_answer="",
+        lib_chat_doc_ids=[], lib_chat_nonce=0, lib_upload_nonce=0, lib_selected_doc="",
+        lib_edit_title="", lib_edit_subject="", lib_edit_grade="",
+        # --- mind map studio
+        mm_tree=None, mm_title="", mm_related=[], mm_steps=[], mm_method="",
+        mm_source_mode="workspace", mm_doc_id="", mm_pasted="", mm_flow_steps=[],
+        # --- landing bottom action
+        landing_open=False,
         # --- voice-to-text tab upload state
         is_video=False, video_name="", video_path="",
         file_name="", file_path="", file_size=0, file_hash="", file_ext="", mime="", audio_info=None,
@@ -137,6 +175,18 @@ def init_state() -> None:
     for v in ALL_VIEWS:
         ss.history.setdefault(v, [])
         ss.nonce.setdefault(v, 0)
+    # Landing CTA links use ?page=workspace. Consume the query parameter once per session.
+    if not ss.get("_qp_seen"):
+        ss._qp_seen = True
+        try:
+            qp_page = st.query_params.get("page")
+        except Exception:
+            qp_page = None
+        if isinstance(qp_page, (list, tuple)):
+            qp_page = qp_page[0] if qp_page else None
+        if qp_page in PAGES and qp_page != "landing":
+            ss.page_nav = qp_page
+            ss.page = qp_page
 
 
 def apply_pending() -> None:
@@ -272,7 +322,7 @@ def sync_editors() -> None:
     if ss.get("tr_mode") is None:
         ss.tr_mode = "Split"
     if ss.get("page_nav") not in PAGES:
-        ss.page_nav = ss.get("page", "workspace")
+        ss.page_nav = ss.get("page", "landing") if ss.get("page") in PAGES else "landing"
     ss.page = ss.page_nav
     ss.active_tab = ss.tab_sel
 
@@ -306,30 +356,111 @@ def on_upload() -> None:
         accept_upload(uploaded)
 
 
-def accept_upload(uploaded) -> None:
-    """Validate, stream the file to disk once (never keep GBs in session RAM) and extract audio
-    if video. Voice uploads never touch the Learning workspace source, edits or materials."""
-    ss = st.session_state
-    name = uploaded.name
-    ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    size = uploaded.size
+def _media_extension(name: str) -> str:
+    return "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _validate_media(name: str, size: int) -> tuple[str, str | None]:
+    """Return ``(extension, problem)`` for an audio/video upload of any practical size."""
+    ext = _media_extension(name)
     limit = get_max_audio_mb() * 1024 * 1024
     is_video = ext in VIDEO_EXTENSIONS
     problem = None
     if ext not in MEDIA_EXTENSIONS:
         problem = "Choose an audio (MP3, WAV, M4A, AAC) or video (MP4, MOV, MKV, WEBM, AVI, M4V) file."
-    elif size == 0:
+    elif size <= 0:
         problem = "This recording appears to be empty. Please choose another file."
     elif size > limit:
         problem = (f"This recording is larger than the {format_bytes(limit)} upload limit. "
                    "Choose a smaller file or compress it first.")
     elif is_video and not have_ffmpeg():
-        problem = "Video files require ffmpeg installed on the server so Sifra One can extract the audio track."
+        problem = "Video files require ffmpeg installed on the server so Sifra can extract the audio track."
     elif size > GEMINI_FILE_LIMIT and not have_ffmpeg():
-        problem = "Files over 1.9 GB need ffmpeg installed on the server so Sifra One can compress them first."
+        problem = "Files over 1.9 GB need ffmpeg installed on the server so Sifra can compress them first."
+    return ext, problem
+
+
+def _reject_media(problem: str) -> None:
+    ss = st.session_state
+    ss.inline_error = problem
+    toast(problem, ":material/error:")
+
+
+def _process_media_source(path: str, name: str, ext: str, size: int, digest: str) -> None:
+    """Prepare an already-on-disk recording (speech MP3 extraction/compression + session state)."""
+    ss = st.session_state
+    is_video = ext in VIDEO_EXTENSIONS
+    os.makedirs(AUDIO_DIR, exist_ok=True)
+    audio_path, audio_ext, audio_mime, audio_size = path, ext, MEDIA_MIME_BY_EXTENSION[ext], size
+    video_path, video_name = "", ""
+    compression_note = ""
+    if is_video:
+        video_path, video_name = path, name
+        try:
+            audio_path = audio.extract_audio_from_video(video_path, digest, AUDIO_DIR)
+            audio_ext = ".mp3"
+            audio_mime = "audio/mpeg"
+            audio_size = os.path.getsize(audio_path)
+            compression_note = f"Video audio extracted · {format_bytes(size)} → {format_bytes(audio_size)}"
+        except Exception as exc:
+            _reject_media(str(exc))
+            return
+    elif ext != ".mp3":
+        # Compress audio uploads to speech-grade mono MP3 before any processing begins.
+        conv_dir = os.path.join(AUDIO_DIR, f"conv_{digest[:12]}")
+        try:
+            speech, converted, _ = audio.convert_to_speech_mp3(path, conv_dir)
+            if converted and os.path.exists(speech) and 0 < os.path.getsize(speech) < size:
+                final_path = os.path.join(AUDIO_DIR, f"{digest[:24]}_speech.mp3")
+                os.replace(speech, final_path)
+                compression_note = (f"Upload compressed · {format_bytes(size)} → "
+                                    f"{format_bytes(os.path.getsize(final_path))}")
+                audio_path, audio_ext, audio_mime = final_path, ".mp3", "audio/mpeg"
+                audio_size = os.path.getsize(final_path)
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.isdir(conv_dir):
+                    for leftover in glob.glob(os.path.join(conv_dir, "*")):
+                        os.unlink(leftover)
+                    os.rmdir(conv_dir)
+            except OSError:
+                pass
+
+    had = bool(ss.get("file_hash"))
+    # Uploading in the Voice-to-Text tab never touches the Learning workspace source or edits.
+    ss.update(
+        is_video=is_video, video_name=video_name, video_path=video_path,
+        file_name=name, file_path=audio_path, file_size=audio_size, file_hash=digest,
+        file_ext=audio_ext, inline_error=None, mime=audio_mime,
+        audio_info=load_audio_info(digest, audio_path, audio_ext), preview_path="",
+        upload_compression=compression_note,
+        voice_transcript="", voice_transcript_id="", voice_transcript_name="",
+        voice_error=None, voice_saved_at=None, voice_nonce=ss.get("voice_nonce", 0) + 1,
+    )
+    msg = (
+        "Video audio extracted — check the preview, then press Transcribe."
+        if is_video else
+        ("A new recording is ready — press Transcribe." if had else
+         "Recording added — check the preview, then press Transcribe.")
+    )
+    toast(msg, ":material/movie:" if is_video else ":material/headphones:")
+
+
+def accept_upload(uploaded) -> None:
+    """Validate, stream a browser upload to disk once (never keep GBs in session RAM) and extract
+    audio if video. Voice uploads never touch the Learning workspace source, edits or materials.
+
+    For multi-GB recordings prefer the server inbox path (``accept_inbox_upload``) because the
+    browser/Streamlit uploader buffers the request before this function runs.
+    """
+    ss = st.session_state
+    name = getattr(uploaded, "name", "") or "recording"
+    size = int(getattr(uploaded, "size", 0) or 0)
+    ext, problem = _validate_media(name, size)
     if problem:
-        ss.inline_error = problem
-        toast(problem, ":material/error:")
+        _reject_media(problem)
         return
     os.makedirs(AUDIO_DIR, exist_ok=True)
     purge_old_audio()
@@ -345,38 +476,34 @@ def accept_upload(uploaded) -> None:
         return
     path = os.path.join(AUDIO_DIR, f"{digest[:24]}{ext}")
     os.replace(tmp, path)
+    _process_media_source(path, name, ext, size, digest)
 
-    audio_path, audio_ext, audio_mime, audio_size = path, ext, MEDIA_MIME_BY_EXTENSION[ext], size
-    video_path, video_name = "", ""
-    if is_video:
-        video_path, video_name = path, name
-        try:
-            audio_path = audio.extract_audio_from_video(video_path, digest, AUDIO_DIR)
-            audio_ext = ".mp3"
-            audio_mime = "audio/mpeg"
-            audio_size = os.path.getsize(audio_path)
-        except Exception as exc:
-            ss.inline_error = str(exc)
-            toast(ss.inline_error, ":material/error:")
-            return
 
-    had = bool(ss.get("file_hash"))
-    # Uploading in the Voice-to-Text tab never touches the Learning workspace source or edits.
-    ss.update(
-        is_video=is_video, video_name=video_name, video_path=video_path,
-        file_name=name, file_path=audio_path, file_size=audio_size, file_hash=digest,
-        file_ext=audio_ext, inline_error=None, mime=audio_mime,
-        audio_info=load_audio_info(digest, audio_path, audio_ext), preview_path="",
-        voice_transcript="", voice_transcript_id="", voice_transcript_name="",
-        voice_error=None, voice_saved_at=None, voice_nonce=ss.get("voice_nonce", 0) + 1,
-    )
-    msg = (
-        "Video audio extracted — check the preview, then press Transcribe."
-        if is_video else
-        ("A new recording is ready — press Transcribe." if had else
-         "Recording added — check the preview, then press Transcribe.")
-    )
-    toast(msg, ":material/movie:" if is_video else ":material/headphones:")
+def accept_inbox_upload(filename: str) -> None:
+    """Load a recording already copied into the server media inbox (no browser upload).
+
+    This is the recommended path for very large files (for example a 3-hour raw video):
+    the file stays on disk/mounted storage and is processed in place.
+    """
+    ss = st.session_state
+    path = resolve_media_inbox_file(filename)
+    if not path:
+        _reject_media("That recording was not found in the server inbox, or its file type is not "
+                      "supported. Copy an audio or video file into the inbox and try again.")
+        return
+    name = os.path.basename(path)
+    size = os.path.getsize(path)
+    ext, problem = _validate_media(name, size)
+    if problem:
+        _reject_media(problem)
+        return
+    os.makedirs(AUDIO_DIR, exist_ok=True)
+    purge_old_audio()
+    digest = audio.sha256_file(path)
+    if digest == ss.file_hash:
+        toast("That recording is already loaded and ready to transcribe.", ":material/check_circle:")
+        return
+    _process_media_source(path, name, ext, size, digest)
 
 
 SOURCE_KIND_LABELS = {
@@ -838,7 +965,8 @@ def handle_text_document(engine: SifraEngine, uploaded) -> None:
     ss = st.session_state
     try:
         data = uploaded.getvalue()
-        raw = read_text_document(data, uploaded.name)
+        packed = compress.compress_text_bytes(data)
+        raw = read_text_document(packed.data, uploaded.name)
     except SourceError as exc:
         ss.inline_error = str(exc)
         toast(ss.inline_error, ":material/error:")
@@ -847,8 +975,11 @@ def handle_text_document(engine: SifraEngine, uploaded) -> None:
         _clear_source_uploaders()   # user must save or clear first, then re-upload
         return
     title = title_from_filename(uploaded.name)
+    comp_note = packed.summary() if packed.applied else ""
+    ss.source_compression = comp_note
     with st.status(f"Preparing {uploaded.name}…", expanded=True) as status:
-        if not load_source("document", raw, title, uploaded.name, meta={"upload": uploaded.name, "bytes": len(data)}):
+        if not load_source("document", raw, title, uploaded.name,
+                           meta={"upload": uploaded.name, "bytes": len(data), "compression": comp_note}):
             status.update(label="Could not use that document", state="error")
             return
         status.update(label="Running AI cleanup (deterministic cleanup first)…")
@@ -876,14 +1007,18 @@ def handle_pdf_upload(engine: SifraEngine, uploaded) -> None:
     if not guard_replace_source():
         _clear_source_uploaders()
         return
-    bar = st.progress(0.0, text="Extracting text from PDF…")
+    # Compress the PDF before extraction to keep processing fast and light.
+    packed = compress.compress_pdf(data)
+    comp_note = packed.summary() if packed.applied else ""
+    ss.source_compression = comp_note
+    bar = st.progress(0.0, text="Compressing and extracting text from PDF…")
 
     def on_progress(page: int, total: int) -> None:
         bar.progress(min(0.95, page / max(1, total)), text=f"Extracting page {page} of {total}…")
 
     try:
         with st.spinner("Extracting PDF text…"):
-            extraction = extract_pdf(data, uploaded.name, on_progress=on_progress)
+            extraction = extract_pdf(packed.data, uploaded.name, on_progress=on_progress)
     except SourceError as exc:
         ss.inline_error = str(exc)
         toast(ss.inline_error, ":material/error:")
@@ -891,7 +1026,9 @@ def handle_pdf_upload(engine: SifraEngine, uploaded) -> None:
     bar.progress(1.0, text=f"Extracted {extraction.pages} page(s)")
     title = title_from_filename(uploaded.name)
     meta = {"pages": extraction.pages, "total_pages": extraction.total_pages,
-            "ocr_pages": extraction.ocr_pages, "method": extraction.method}
+            "ocr_pages": extraction.ocr_pages, "method": extraction.method,
+            "original_bytes": len(data), "compressed_bytes": len(packed.data),
+            "compression": comp_note}
     ok = load_source("pdf", extraction.raw_text, title, uploaded.name, meta=meta,
                      auto_approve=True, warning=" ".join(extraction.warnings))
     if not ok:
@@ -903,6 +1040,45 @@ def handle_pdf_upload(engine: SifraEngine, uploaded) -> None:
     if ss.source_warning:
         note += " " + ss.source_warning
     toast(note, ":material/picture_as_pdf:")
+
+
+def handle_generic_document(engine: SifraEngine, uploaded, *, add_to_library: bool = True) -> bool:
+    """DOCX / PPTX / CSV / HTML / other library formats: compress, extract, save to library,
+    then load into the workspace source workflow with AI cleanup."""
+    ss = st.session_state
+    try:
+        data = uploaded.getvalue()
+        extracted = doclib.extract_document(data, uploaded.name)
+    except doclib.DocumentError as exc:
+        ss.inline_error = str(exc)
+        toast(ss.inline_error, ":material/error:")
+        return False
+    except Exception as exc:  # noqa: BLE001
+        ss.inline_error = f"Could not read that document: {exc}"
+        toast(ss.inline_error, ":material/error:")
+        return False
+    summary = doclib.extractive_summary(extracted.text)
+    key_points = doclib.extractive_key_points(extracted.text)
+    if add_to_library:
+        doclib.add_document(extracted, subject="", grade="", summary=summary, key_points=key_points)
+    if not guard_replace_source():
+        return False
+    comp_note = extracted.compression_note or ""
+    ss.source_compression = comp_note
+    title = extracted.title or title_from_filename(uploaded.name)
+    with st.status(f"Preparing {uploaded.name}…", expanded=True) as status:
+        if not load_source("document", extracted.text, title, uploaded.name,
+                           meta={"upload": uploaded.name, "bytes": len(data),
+                                 "pages": extracted.pages, "compression": comp_note}):
+            status.update(label="Could not use that document", state="error")
+            return False
+        status.update(label="Running AI cleanup (deterministic cleanup first)…")
+        result = _clean_with_progress(engine, extracted.text, "Cleaning document")
+        apply_cleanup_result(result, source=extracted.text)
+        ss.source_warning = result.warning or ""
+        status.update(label="Document cleaned — review and approve the source text", state="complete")
+    toast("Document loaded and cleaned. Review it, then Save & Approve source.", ":material/check_circle:")
+    return True
 
 
 def handle_url(engine: SifraEngine, url: str) -> None:
@@ -979,7 +1155,7 @@ def source_panel(engine: SifraEngine) -> None:
             st.markdown(f'<div class="note">{ui.icon("alert", 13)}<div>{ui.esc(ss.inline_error)}</div></div>',
                         unsafe_allow_html=True)
         if not engine.generation_configured:
-            st.markdown(f'<div class="note info">{ui.icon("info", 13)}<div>Sifra One is not connected to Google '
+            st.markdown(f'<div class="note info">{ui.icon("info", 13)}<div>Sifra is not connected to Google '
                         'Gemini yet. Open <b>Providers</b> in the sidebar to check the connection — AI cleanup and '
                         'material generation unlock as soon as Gemini is connected.</div></div>', unsafe_allow_html=True)
 
@@ -1038,8 +1214,6 @@ def source_panel(engine: SifraEngine) -> None:
                     st.rerun()
         st.markdown('<div class="tiny" style="text-align:center;margin:.3rem 0 .4rem">Four independent outputs. '
                     'Nothing is generated automatically or published without approval.</div>', unsafe_allow_html=True)
-    with st.container(key="pipeline"):
-        st.markdown(ui.pipeline(ss.stage, ss.approved, ss.failed_phase), unsafe_allow_html=True)
 
 
 def render_preview(tab: str) -> None:
@@ -1304,6 +1478,8 @@ def source_review_block(engine: SifraEngine) -> None:
         bits.append(f"{ss.source_meta['pages']} page(s)")
     if ss.source_meta.get("method") == "ocr":
         bits.append("OCR")
+    if ss.source_meta.get("compression"):
+        bits.append("upload compressed")
     chip = (f'<span class="chip ok">{ui.icon("check", 11)} Source approved</span>' if approved
             else f'<span class="chip warn">{ui.icon("edit", 11)} Needs Save &amp; Approve</span>')
     st.markdown(ui.h(f"""<div style="padding:.15rem .15rem .3rem;display:flex;justify-content:space-between;gap:1rem">
@@ -1443,6 +1619,7 @@ def workspace_panel(engine: SifraEngine):
     tab = ss.active_tab if ss.active_tab in TABS else "notes"
     pending = unsaved_material_tabs()
     with st.container(key="workspace"):
+        st.markdown(ui.pipeline_horizontal(ss.stage, ss.approved, ss.failed_phase), unsafe_allow_html=True)
         src_words = count_words(ss.docs.get("transcript", ""))
         if ss.approved:
             chip = f'<span class="chip ok">{ui.icon("shield", 11)} Teacher approved</span>'
@@ -1497,7 +1674,7 @@ def workspace_panel(engine: SifraEngine):
             if tab in ss.stale:
                 c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
                 c1.markdown(f'<div class="note">{ui.icon("alert", 13)}<div><b>This view is out of date.</b> '
-                            'The source or an upstream view changed, or you edited this view yourself. Sifra One never '
+                            'The source or an upstream view changed, or you edited this view yourself. Sifra never '
                             'overwrites your edits automatically — regenerate this view explicitly if you want a fresh '
                             'draft from the approved source.</div></div>', unsafe_allow_html=True)
                 if c2.button("Update now", key="refresh_stale", width="stretch", disabled=not ready):
@@ -1521,8 +1698,8 @@ def provider_settings_popover(engine: SifraEngine) -> None:
     ss = st.session_state
     with st.popover(":material/tune: Providers · Gemini", width="stretch"):
         st.markdown('<div class="eyebrow">AI provider</div>', unsafe_allow_html=True)
-        st.markdown("**Google Gemini** is the single provider for source cleanup, learning material, chat and "
-                    "transcription.")
+        st.markdown("**Google Gemini** powers source cleanup, study material generation, quiz generation, "
+                    "summaries and transcription.")
         models = get_available_models()
         if models:
             st.selectbox(
@@ -1530,7 +1707,28 @@ def provider_settings_popover(engine: SifraEngine) -> None:
                 help="Google Gemini models only. The selected model is tried first; the remaining Gemini models "
                      "act as automatic fallbacks.",
             )
-        st.caption("Connection: " + ("Gemini key received" if engine.keys else "Gemini key not added yet"))
+        if engine.keys:
+            pool_info = engine._key_pool.snapshot()
+            key_line = f"Connection: {len(engine.keys)} Gemini key{'s' if len(engine.keys) != 1 else ''} active"
+            if len(engine.keys) > 1:
+                key_line += " in rotation"
+            if pool_info.get("cooling"):
+                next_retry = pool_info.get("next_retry_s")
+                key_line += f" · {pool_info['available']} ready"
+                if next_retry is not None:
+                    key_line += f" · next cooldown {next_retry:.0f}s"
+            else:
+                key_line += " · all ready"
+            st.caption(key_line)
+        else:
+            st.caption("Connection: Gemini key not added yet")
+        st.divider()
+        st.markdown('<div class="eyebrow">Free open-source chat</div>', unsafe_allow_html=True)
+        cfg = get_local_llm_config()
+        available = local_llm.local_llm_available(cfg)
+        st.caption("The AI Assistant can also run on a free open-source model through any OpenAI-compatible "
+                   "endpoint (for example Ollama on your machine). It falls back to Gemini when reachable.")
+        st.caption(f"Open-source endpoint: {'ready' if available else 'not detected'} · model {cfg.get('model', '')}")
         st.divider()
         st.markdown('<div class="eyebrow">Voice-to-Text</div>', unsafe_allow_html=True)
         st.caption("Recordings are converted to speech audio with FFmpeg, split into 4-minute sections with a "
@@ -1538,7 +1736,7 @@ def provider_settings_popover(engine: SifraEngine) -> None:
         st.caption(f"Each section has a {get_transcription_timeout_s()}-second limit with up to "
                    f"{TRANSCRIBE_CHUNK_RETRIES} automatic retries.")
         st.caption("Status: " + ("Ready" if engine.transcription_configured else "Gemini key not added yet"))
-        st.caption("Source cleanup and all four outputs always run on Gemini; no other AI provider is used.")
+        st.caption("Source cleanup, study materials, quizzes and summaries always use Google Gemini; the assistant chat can use a free open-source model.")
 
 
 # ============================================================== voice-to-text tab
@@ -1556,7 +1754,9 @@ def _transcription_watchdog(dur: float | None, timeout_s: float) -> float:
     retries = max(1, int(TRANSCRIBE_CHUNK_RETRIES))
     chunks = max(1, math.ceil((dur or 0) / chunk)) if dur else 1
     waves = math.ceil(chunks / min(workers, chunks))
-    return 300.0 + waves * retries * (timeout_s + 8.0) + 60.0
+    # Include per-wave key-pool cooldown waits so a long job with several rate-limited keys
+    # is not killed by the watchdog just before queued keys recover.
+    return 300.0 + waves * (retries * (timeout_s + 8.0) + KEY_POOL_MAX_WAIT_S) + 60.0
 
 
 def run_transcription(engine: SifraEngine) -> None:
@@ -1792,11 +1992,30 @@ def transcription_page(engine: SifraEngine) -> None:
                 help=f"Audio (MP3, WAV, M4A, AAC) or Video (MP4, MOV, MKV, WEBM, AVI, M4V) · up to {format_bytes(get_max_audio_mb() * 1024 * 1024)}",
                 on_change=lambda: accept_upload(ss.get(up_key)) if ss.get(up_key) is not None else None,
             )
+            inbox_files = list_media_inbox_files()
+            if inbox_files:
+                names = [item["name"] for item in inbox_files]
+                if ss.get("voice_inbox_select") not in names:
+                    ss["voice_inbox_select"] = names[0]
+                size_by_name = {item["name"]: item["size"] for item in inbox_files}
+                st.selectbox(
+                    "Server inbox recording", names, key="voice_inbox_select",
+                    format_func=lambda n: f"{n} · {format_bytes(size_by_name.get(n, 0))}",
+                    disabled=busy, help="Multi-GB recordings placed in the server inbox folder — "
+                                       "processed directly from disk without a browser upload.",
+                )
+                if st.button(":material/folder_open: Use inbox recording", key="voice_inbox_load",
+                             width="stretch", disabled=busy):
+                    accept_inbox_upload(ss.get("voice_inbox_select") or "")
+                    st.rerun()
+            else:
+                st.caption("Very large lecture? Copy it into the server inbox folder on the host "
+                           "(mounted volume) and it will appear here — no browser upload needed.")
             if ss.inline_error:
                 st.markdown(f'<div class="note">{ui.icon("alert", 13)}<div>{ui.esc(ss.inline_error)}</div></div>',
                             unsafe_allow_html=True)
             if not engine.transcription_configured:
-                st.markdown(f'<div class="note info">{ui.icon("info", 13)}<div>Sifra One is not connected to Google '
+                st.markdown(f'<div class="note info">{ui.icon("info", 13)}<div>Sifra is not connected to Google '
                             'Gemini yet. Open <b>Providers</b> in the sidebar to check the connection — '
                             'Voice-to-Text unlocks as soon as Gemini is connected.</div></div>', unsafe_allow_html=True)
             if ss.get("file_path"):
@@ -1922,24 +2141,31 @@ def build_chat_context(use_source: bool | None = None) -> str:
     if use_source is None:
         use_source = bool(ss.get("chat_use_source", True))
     parts = [f"Lecture topic: {ss.topic or 'Untitled lecture'}"]
-    if not use_source:
+    doc_ids = [str(d) for d in (ss.get("chat_docs") or []) if d]
+    doc_ctx = doclib.combined_context(doc_ids) if doc_ids else ""
+    if not use_source and not doc_ctx:
         parts.append("No Learning workspace source is attached to this conversation. Answer as a helpful "
                      "teaching assistant; if the teacher refers to their source material, tell them to "
                      "switch on 'Use active Learning workspace source'.")
         return "\n\n".join(parts)
-    source_text = approved_source_text().strip() or ss.docs.get("transcript", "").strip()
+    if not use_source:
+        parts.append("No Learning workspace source is attached; answer using the attached library documents.")
+    source_text = approved_source_text().strip() or ss.docs.get("transcript", "").strip() if use_source else ""
     if source_text:
         parts.append(f"=== CANONICAL TRANSCRIPT ===\n{source_text}")
-    for t in TABS:
-        content = ss.docs.get(t, "").strip()
-        if content:
-            flags = []
-            if t in ss.touched:
-                flags.append("teacher-edited")
-            if t in ss.stale:
-                flags.append("marked out-of-date")
-            suffix = f" ({', '.join(flags)})" if flags else ""
-            parts.append(f"=== {VIEW_META[t].export_label.upper()}{suffix} ===\n{content}")
+    if use_source:
+        for t in TABS:
+            content = ss.docs.get(t, "").strip()
+            if content:
+                flags = []
+                if t in ss.touched:
+                    flags.append("teacher-edited")
+                if t in ss.stale:
+                    flags.append("marked out-of-date")
+                suffix = f" ({', '.join(flags)})" if flags else ""
+                parts.append(f"=== {VIEW_META[t].export_label.upper()}{suffix} ===\n{content}")
+    if doc_ctx:
+        parts.append(f"=== ATTACHED LIBRARY DOCUMENTS ===\n{doc_ctx}")
     return "\n\n".join(parts)
 
 
@@ -2058,6 +2284,13 @@ def render_chat_content(content: str) -> None:
             st.markdown(part.strip())
 
 
+def chat_ready(engine: SifraEngine) -> bool:
+    """True when either Google Gemini or a free local/open-source chat endpoint can answer."""
+    if engine.generation_configured:
+        return True
+    return local_llm.local_llm_available(get_local_llm_config())
+
+
 def _send_chat_turn(engine: SifraEngine, prompt_text: str, display_text: str | None = None,
                     show_stream: bool = True) -> None:
     ss = st.session_state
@@ -2067,20 +2300,29 @@ def _send_chat_turn(engine: SifraEngine, prompt_text: str, display_text: str | N
     prior = [m for m in ss.chat_messages[:-1] if not str(m.get("content", "")).startswith("**Error:**")]
     api_messages = [*prior, {"role": "user", "content": prompt_text}]
     context = build_chat_context()
+    backend = local_llm.choose_backend(engine, ss.get("chat_backend"))
     try:
+        stream = local_llm.stream_chat_reply(engine, api_messages, context, requested=ss.get("chat_backend"))
         if show_stream:
             with st.chat_message("user", avatar=":material/person:"):
                 st.markdown(shown)
             with st.chat_message("assistant", avatar=":material/auto_awesome:"):
-                reply = st.write_stream(engine.stream_chat(api_messages, context))
+                reply = st.write_stream(stream)
             reply = "".join(reply) if isinstance(reply, list) else str(reply or "")
         else:
             with st.spinner("Thinking with the lecture context…"):
-                reply = "".join(engine.stream_chat(api_messages, context))
+                reply = "".join(stream)
         reply = reply.strip()
         if not reply:
             raise SifraError("EMPTY_RESPONSE", "The assistant returned an empty reply. Please try again.")
-        ss.chat_messages.append({"role": "assistant", "content": reply})
+        ss.chat_messages.append({"role": "assistant", "content": reply, "backend": backend})
+    except local_llm.LocalLLMError as exc:
+        err = str(exc)
+        if show_stream:
+            with st.chat_message("assistant", avatar=":material/error:"):
+                st.markdown(f"**Error:** {err}")
+        ss.chat_messages.append({"role": "assistant", "content": f"**Error:** {err}"})
+        toast(err, ":material/error:")
     except Exception as exc:  # noqa: BLE001
         err = friendly_error(exc)
         if show_stream:
@@ -2301,8 +2543,10 @@ def chat_page(engine: SifraEngine) -> None:
     ss = st.session_state
     has_context = any(ss.docs.get(v, "").strip() for v in ALL_VIEWS)
     use_source = bool(ss.get("chat_use_source", True))
-    can_chat = bool(engine.generation_configured)
+    can_chat = chat_ready(engine)
     threads = cache.list_chat_threads(40)
+    cfg = get_local_llm_config()
+    local_ok = local_llm.local_llm_available(cfg)
     left, right = st.columns([28, 72], gap="medium")
 
     with left:
@@ -2362,12 +2606,41 @@ def chat_page(engine: SifraEngine) -> None:
                     rows_html.append(f'<div class="ctx-row"><span class="nm">{ui.icon(VIEW_META[v].icon, 12)} '
                                      f'{VIEW_META[v].short}</span>'
                                      f'<span class="tiny">{w:,}&nbsp;words · {badge}</span></div>')
-                st.markdown(f'<div style="border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:.5rem">{"".join(rows_html)}</div>',
+                st.markdown(f'<div style="border:1px solid var(--line);border-radius:10px;background:var(--surface);margin-bottom:.5rem">{"".join(rows_html)}</div>',
                             unsafe_allow_html=True)
                 if not has_context:
                     st.caption("No Learning workspace source yet — add one there, or switch the toggle off for general chat.")
             else:
                 st.caption("Off — replies will not use your Learning workspace source. Switch on to ground answers in it.")
+
+            # --- multiple library documents attached to the chat
+            library = doclib.list_documents(limit=200)
+            valid_ids = [str(r.get("id")) for r in library if r.get("id")]
+            current_docs = [str(d) for d in (ss.get("chat_docs") or []) if str(d) in valid_ids]
+            if current_docs != list(ss.get("chat_docs") or []):
+                ss.chat_docs = current_docs
+            if library:
+                title_by_id = {str(r.get("id")): r.get("title") or "Document" for r in library}
+                st.multiselect(
+                    "Attach library documents", valid_ids, key="chat_docs",
+                    format_func=lambda i: title_by_id.get(str(i), "Document"),
+                    placeholder="Chat with one or more PDFs / docs…",
+                    help="Answers are grounded in every selected library document (subject to a total context budget).",
+                )
+            else:
+                st.caption("Tip: upload PDFs, DOCX, PPTX or notes in the Document Library to chat with multiple documents here.")
+
+            # --- backend selector (free open-source model or Google Gemini)
+            st.markdown('<div class="eyebrow" style="margin:.5rem 0 .25rem">Chat backend</div>', unsafe_allow_html=True)
+            st.segmented_control(
+                "Chat backend", list(CHAT_BACKENDS), key="chat_backend",
+                format_func=lambda b: {"auto": "Auto", "local": "Open-source", "gemini": "Gemini"}.get(b, b),
+                label_visibility="collapsed",
+            )
+            if local_ok:
+                st.caption(f"Free open-source model ready: {cfg.get('model', 'local model')} at {cfg.get('base_url', '')}")
+            else:
+                st.caption("No free local model detected. Start Ollama (or set up any OpenAI-compatible endpoint) to use open-source chat; Gemini is used when connected.")
 
             st.markdown('<div class="eyebrow" style="margin:.5rem 0 .35rem">Quick prompts</div>', unsafe_allow_html=True)
             for item in CHAT_QUICK_PROMPTS:
@@ -2389,13 +2662,53 @@ def chat_page(engine: SifraEngine) -> None:
                                                   "display": f"{item['cmd']} ({item['label']})"}
                         st.rerun()
 
+            # --- saved prompts
+            st.markdown('<div class="eyebrow" style="margin:.55rem 0 .3rem">Saved prompts</div>', unsafe_allow_html=True)
+            saved = cache.list_saved_prompts()
+            if saved:
+                for rec in saved[:8]:
+                    pid = rec.get("id", "")
+                    c_use, c_del = st.columns([4.2, 1], gap="small", vertical_alignment="center")
+                    with c_use:
+                        if st.button(f":material/bookmark: {rec.get('title') or 'Saved prompt'}",
+                                     key=f"use_saved_prompt_{pid}", width="stretch", disabled=not can_chat,
+                                     help=rec.get("prompt", "")):
+                            ss.chat_pending_prompt = {"prompt": rec.get("prompt", ""),
+                                                      "display": f"{rec.get('title') or 'Saved prompt'}: {rec.get('prompt', '')}"}
+                            st.rerun()
+                    with c_del:
+                        if st.button(":material/delete:", key=f"del_saved_prompt_{pid}", width="stretch",
+                                     help="Remove this saved prompt"):
+                            cache.delete_saved_prompt(pid)
+                            toast("Saved prompt removed.", ":material/delete:")
+                            st.rerun()
+            else:
+                st.caption("Save prompts you reuse often and start them with one click.")
+            with st.expander("Save a reusable prompt", expanded=False):
+                st.text_input("Prompt title", key="saved_prompt_title", placeholder="e.g. Weekly revision quiz")
+                st.text_area("Prompt text", key="saved_prompt_text", height=80,
+                             placeholder="Write the prompt you want to reuse…")
+                if st.button(":material/bookmark_add: Save prompt", key="save_prompt_btn", width="stretch"):
+                    prompt_val = (ss.get("saved_prompt_text") or "").strip()
+                    if not prompt_val:
+                        toast("Write the prompt text first.", ":material/edit:")
+                    else:
+                        cache.save_prompt(ss.get("saved_prompt_title") or "Saved prompt", prompt_val)
+                        ss.pop("saved_prompt_title", None)
+                        ss.pop("saved_prompt_text", None)
+                        toast("Prompt saved.", ":material/bookmark:")
+                        st.rerun()
+
     with right:
         with st.container(key="chat_main"):
             title = ss.get("chat_thread_title") or ss.topic or "New chat"
+            backend_key = ss.get("chat_backend") or "auto"
+            backend_label = {"auto": "Auto · free open-source or Gemini", "local": "Free open-source model",
+                             "gemini": "Google Gemini"}.get(backend_key, "Auto")
             c_hdr, c_clr = st.columns([4, 1], vertical_alignment="center")
             with c_hdr:
                 st.markdown(ui.h(f"""<div style="padding:.3rem .1rem 0">
-                  <div class="eyebrow">AI Chat · Google Gemini</div>
+                  <div class="eyebrow">AI Assistant · {ui.esc(backend_label)}</div>
                   <div class="ws-title" style="font-size:22px">{ui.esc(title)}</div></div>"""),
                             unsafe_allow_html=True)
             with c_clr:
@@ -2404,35 +2717,36 @@ def chat_page(engine: SifraEngine) -> None:
                     new_chat_thread()
                     st.rerun()
 
-            if not engine.generation_configured:
+            if not can_chat:
                 st.markdown('<div class="note info">' + ui.icon("info", 13) +
-                            '<div>Sifra One is not connected to Google Gemini yet. Open <b>Providers</b> in the '
-                            'sidebar to check the connection — AI Chat unlocks as soon as Gemini is connected.</div></div>',
+                            '<div>Sifra is not connected to Google Gemini yet. Open <b>Providers</b> in the '
+                            'sidebar to check the connection, or start a free local open-source model (for example '
+                            'Ollama) to chat without a paid key.</div></div>',
                             unsafe_allow_html=True)
             if ss.get("chat_save_error"):
                 st.markdown(f'<div class="note">{ui.icon("alert", 13)}<div>{ui.esc(ss.chat_save_error)}</div></div>',
                             unsafe_allow_html=True)
 
             if not ss.chat_messages:
-                if has_context and use_source:
+                if (has_context and use_source) or ss.get("chat_docs"):
                     st.markdown(
                         '<div class="note ok">' + ui.icon("message", 13) + '<div><b>Context ready.</b> '
-                        'Ask anything below, pick a quick prompt, or use a slash command: '
-                        '<code>/summarize</code>, <code>/explain</code>, <code>/quiz</code>, '
+                        'Ask anything below, pick a quick prompt, or type a single <code>/</code> in the chat box to '
+                        'see every command: <code>/summarize</code>, <code>/explain</code>, <code>/quiz</code>, '
                         '<code>/flashcards</code>, <code>/lesson-plan</code>, <code>/simplify</code>, <code>/gaps</code>.</div></div>',
                         unsafe_allow_html=True,
                     )
                 else:
                     lead = ("Switch <b>Use active Learning workspace source</b> on in the left panel to ground answers "
                             "in your transcript and study materials." if has_context else
-                            "Add text, a web link, or a PDF in the <b>Learning workspace</b> (or a recording in "
-                            "<b>Voice-to-Text</b>) to chat with your source, or simply ask a general teaching question.")
+                            "Add text, a web link, or a PDF in the <b>Learning workspace</b> (or upload documents in the "
+                            "<b>Document Library</b>) to chat with your material, or simply ask a general teaching question.")
                     st.markdown(ui.h(f"""<div class="empty"><div class="empty-card">
-                      <div class="empty-head"><span class="eyebrow">AI chat</span>
-                      <span class="chip">Google Gemini</span></div>
+                      <div class="empty-head"><span class="eyebrow">AI Assistant</span>
+                      <span class="chip">Type / for commands</span></div>
                       <div class="empty-title">Ask. Explain. Plan.</div>
                       <p class="empty-lead">{lead}</p>
-                      <div class="empty-foot">{ui.icon("arrow-right", 12)} Markdown replies · code blocks with copy · saved threads</div>
+                      <div class="empty-foot">{ui.icon("arrow-right", 12)} Streaming replies · slash command menu · voice input · read aloud · saved threads &amp; prompts · multi-document chat</div>
                       </div></div>"""), unsafe_allow_html=True)
             else:
                 for idx, msg in enumerate(ss.chat_messages):
@@ -2456,8 +2770,22 @@ def chat_page(engine: SifraEngine) -> None:
                                     with st.popover(":material/content_copy: Copy reply", width="stretch"):
                                         st.caption("Use the copy icon on the code block below.")
                                         st.code(msg["content"], language=None)
+                                voice_ui.speak_button(str(msg["content"]), height=34, label="Read aloud")
                         else:
                             st.markdown(msg["content"])
+
+            # Voice input (browser speech recognition) — fills and sends the transcript.
+            with st.container(key="chat_voice_row"):
+                c_mic, c_hint = st.columns([1.4, 4], vertical_alignment="center")
+                with c_mic:
+                    heard = voice_ui.voice_input(theme=ss.theme, key="chat_voice_input")
+                with c_hint:
+                    st.markdown('<div class="tiny">Type <b>/</b> in the chat box for all commands · use Speak for voice input · Read aloud on replies</div>',
+                                unsafe_allow_html=True)
+            if heard and heard != ss.get("chat_last_voice") and can_chat:
+                ss.chat_last_voice = heard
+                ss.chat_pending_prompt = {"prompt": heard, "display": f"🎙 {heard}"}
+                st.rerun()
 
             pending_prompt = ss.pop("chat_pending_prompt", None)
             if pending_prompt and can_chat:
@@ -2465,8 +2793,10 @@ def chat_page(engine: SifraEngine) -> None:
                                 display_text=pending_prompt.get("display"))
                 st.rerun()
 
+            # Live slash-command palette: a single "/" in the chat box shows everything the assistant can do.
+            voice_ui.slash_command_menu(list(CHAT_COMMANDS))
             user_prompt = st.chat_input(
-                "Ask anything… (slash commands: /summarize, /explain, /quiz, /flashcards, /lesson-plan, /simplify, /gaps)",
+                "Ask anything… type / to see all commands",
                 disabled=not can_chat,
                 key="chat_input_box",
             )
@@ -2476,22 +2806,1089 @@ def chat_page(engine: SifraEngine) -> None:
                 st.rerun()
 
 
-# ============================================================== main
+# ============================================================== dashboard + landing helpers
+def _set_page(page: str) -> None:
+    ss = st.session_state
+    ss.page_nav = page
+    ss.page = page
+
+
+def _workspace_source_text() -> str:
+    ss = st.session_state
+    return approved_source_text().strip() or ss.docs.get("transcript", "").strip()
+
+
+def _greeting_html() -> str:
+    hour = datetime.now().hour
+    part = "Good morning" if hour < 12 else ("Good afternoon" if hour < 17 else "Good evening")
+    when = datetime.now().strftime("%A, %d %B")
+    return ui.h(f"""<div class="sf-greeting">
+      <div class="hello">{part}, teacher &nbsp;·&nbsp; {when}</div>
+      <h1>Plan less. <em>Teach more.</em><br>What are we preparing today?</h1>
+    </div>""")
+
+
+def _feature_card_html(card: dict) -> str:
+    return ui.h(f"""<div class="sf-feature-card {card.get('tone', '')}">
+      <div class="fc-icon">{ui.icon(card['icon'], 18)}</div>
+      <div class="fc-title">{ui.esc(card['title'])}</div>
+      <div class="fc-desc">{ui.esc(card['desc'])}</div>
+      <div class="fc-arrow">{ui.icon("arrow-up-right", 15)}</div>
+    </div>""")
+
+
+def _route_quick_upload(engine: SifraEngine, uploaded) -> None:
+    ss = st.session_state
+    name = getattr(uploaded, "name", "") or "upload"
+    ext = os.path.splitext(name)[1].lower()
+    ss._last_quick_upload = f"{name}:{getattr(uploaded, 'size', 0)}"
+    if ext in MEDIA_EXTENSIONS:
+        accept_upload(uploaded)
+        if ss.get("inline_error"):
+            return
+        _set_page("transcription")
+        note = ss.get("upload_compression") or ""
+        toast("Recording ready in Voice-to-Text" + (f" · {note}" if note else "") + ". Press Transcribe when ready.",
+              ":material/mic:")
+        return
+    if ext == ".pdf":
+        handle_pdf_upload(engine, uploaded)
+        return
+    if ext in (".txt", ".md", ".markdown"):
+        handle_text_document(engine, uploaded)
+        return
+    if ext in DOC_EXTENSIONS:
+        handle_generic_document(engine, uploaded, add_to_library=True)
+        return
+    toast("That file type is not supported here. Upload a PDF, DOCX, PPTX, TXT, MD, CSV, HTML, an image, or an audio/video file.",
+          ":material/error:")
+
+
+def dashboard_prompt_bar(engine: SifraEngine) -> None:
+    ss = st.session_state
+    send = False
+    with st.container(key="promptbar"):
+        c_in, c_mic, c_att, c_send = st.columns([8.2, 0.8, 0.8, 0.9], gap="small", vertical_alignment="center")
+        with c_in:
+            st.text_input(
+                "Ask Sifra", key="dash_prompt", label_visibility="collapsed",
+                placeholder="Ask Sifra anything, or type / for commands…",
+            )
+        with c_mic:
+            if st.button(":material/mic:", key="dash_mic", width="stretch", help="Voice input"):
+                ss.show_dash_voice = not bool(ss.get("show_dash_voice"))
+                st.rerun()
+        with c_att:
+            if st.button(":material/attach_file:", key="dash_attach", width="stretch", help="Upload a file"):
+                ss.show_quick_upload = not bool(ss.get("show_quick_upload"))
+                st.rerun()
+        with c_send:
+            send = st.button(":material/send:", key="dash_send", type="primary", width="stretch", help="Ask Sifra")
+
+    if send:
+        text = (ss.get("dash_prompt") or "").strip()
+        if not text:
+            toast("Type a question, or type / to see everything the assistant can do.", ":material/edit:")
+            st.rerun()
+        ss.chat_pending_prompt = {"prompt": resolve_chat_command(text), "display": text}
+        ss.chat_use_source = True
+        _set_page("chat")
+        st.rerun()
+
+    if ss.get("show_dash_voice"):
+        with st.container(key="dash_voice_row"):
+            c1, c2 = st.columns([1.6, 5], vertical_alignment="center")
+            with c1:
+                heard = voice_ui.voice_input(theme=ss.theme, key="dash_voice_input")
+            with c2:
+                st.markdown('<div class="tiny">Press Speak and ask your question — voice uses your browser '
+                            'speech recognition (Chrome or Edge).</div>', unsafe_allow_html=True)
+        if heard and heard != ss.get("dash_last_voice"):
+            ss.dash_last_voice = heard
+            ss.pending = {"dash_prompt": heard}
+            st.rerun()
+
+    if ss.get("show_quick_upload"):
+        with st.container(key="quick_upload"):
+            accepted = [e.lstrip(".") for e in (*DOC_EXTENSIONS, *MEDIA_EXTENSIONS)]
+            up = st.file_uploader(
+                "Quick upload — PDF, DOCX, PPTX, TXT, MD, CSV, HTML, audio or video",
+                type=accepted, key="quick_uploader",
+            )
+            st.caption("Everything is compressed before processing. Audio and video open in Voice-to-Text; "
+                       "PDFs and documents become your active source (office files are also saved to the Document Library).")
+            if up is not None:
+                data_len = int(getattr(up, "size", 0) or 0)
+                if not data_len:
+                    data_len = len(up.getvalue())
+                sig = f"{up.name}:{data_len}"
+                if sig != ss.get("_last_quick_upload"):
+                    ss._last_quick_upload = sig
+                    _route_quick_upload(engine, up)
+                    st.rerun()
+
+
+def dashboard_feature_cards() -> None:
+    cards = [
+        {"key": "chat", "page": "chat", "icon": "message", "tone": "", "title": "AI Assistant",
+         "desc": "Chat with your source or library docs. Type / for every command.", "cta": "Open assistant"},
+        {"key": "quiz", "page": "quiz", "icon": "list-checks", "tone": "gold", "title": "Quiz & Assessment",
+         "desc": "Generate MCQ, short and long questions, auto-grade and grow a question bank.", "cta": "Build a quiz"},
+        {"key": "documents", "page": "documents", "icon": "library", "tone": "", "title": "Document Library",
+         "desc": "Upload PDF, DOCX, PPTX and notes. Search, summarise and chat across documents.", "cta": "Open library"},
+        {"key": "mindmap", "page": "mindmap", "icon": "network", "tone": "gold", "title": "Mind Map Studio",
+         "desc": "Turn material into mind maps, flowcharts and related-concept maps.", "cta": "Map a topic"},
+    ]
+    cols = st.columns(4, gap="small")
+    for col, card in zip(cols, cards):
+        with col:
+            with st.container(key=f"cardbtn_{card['key']}"):
+                st.markdown(_feature_card_html(card), unsafe_allow_html=True)
+                if st.button(card["cta"], key=f"card_{card['key']}", width="stretch"):
+                    _set_page(card["page"])
+                    st.rerun()
+
+
+def workspace_page(engine: SifraEngine) -> None:
+    st.markdown(_greeting_html(), unsafe_allow_html=True)
+    dashboard_prompt_bar(engine)
+    dashboard_feature_cards()
+    st.markdown(
+        '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;'
+        'margin:1.5rem .1rem .55rem"><div><div class="eyebrow" style="margin:0">Active Source Workspace</div>'
+        '<div class="tiny">One approved source, four study outputs — you review and approve every step.</div></div>'
+        '<span class="chip">' + ui.icon("shield", 11) + ' Teacher in control</span></div>',
+        unsafe_allow_html=True,
+    )
+    left, right = st.columns([32, 68], gap="medium")
+    with right:
+        workspace_panel(engine)
+    with left:
+        source_panel(engine)
+
+
+def render_landing() -> None:
+    ss = st.session_state
+    st.markdown('<style>'
+                '.st-key-landing_cta{position:fixed;bottom:18px;right:18px;z-index:78;width:auto!important;}'
+                '.st-key-landing_cta button{border-radius:999px!important;min-height:44px!important;padding:0 20px!important;'
+                'background:linear-gradient(135deg,#132E63,#1E4288)!important;color:#fff!important;border:none!important;'
+                'box-shadow:0 10px 26px rgba(15,35,80,.28)!important;}'
+                '</style>', unsafe_allow_html=True)
+    st.markdown(site.landing_html(ui._logo_data_uri()), unsafe_allow_html=True)
+    with st.container(key="landing_theme"):
+        label = ":material/light_mode:" if ss.theme == "dark" else ":material/dark_mode:"
+        if st.button(label, key="landing_theme_btn",
+                     help="Switch to light theme" if ss.theme == "dark" else "Switch to dark theme"):
+            ss.theme = "dark" if ss.theme == "light" else "light"
+            st.rerun()
+    with st.container(key="landing_cta"):
+        if st.button(":material/arrow_forward: Open Sifra workspace", key="landing_enter", type="primary"):
+            _set_page("workspace")
+            st.rerun()
+
+
+# ============================================================== quiz & assessment studio
+def _quiz_source(ss) -> tuple[str, str, str]:
+    mode = ss.get("quiz_source_mode") or "workspace"
+    if mode == "library":
+        doc_id = ss.get("quiz_doc_id") or ""
+        rec = doclib.load_document(doc_id) if doc_id else None
+        if rec:
+            return str(rec.get("text", "")), str(rec.get("title") or "Library document"), str(rec.get("title") or "Library document")
+        return "", "Library document", ""
+    if mode == "paste":
+        return (ss.get("quiz_pasted_text") or "").strip(), "Pasted material", "Pasted material"
+    text = _workspace_source_text()
+    return text, ss.topic or "Learning workspace source", ss.get("source_label") or "Learning workspace"
+
+
+def _generate_quiz_into_state(engine: SifraEngine, text: str, qtypes: list[str], count: int,
+                              difficulty: str, *, subject: str, grade: str, focus: str,
+                              source_label: str) -> bool:
+    ss = st.session_state
+    if not text.strip():
+        toast("Add or approve a source first so there is material to assess.", ":material/edit:")
+        return False
+    if not engine.generation_configured:
+        toast("Connect Google Gemini in Providers to generate a quiz.", ":material/info:")
+        return False
+    if not qtypes:
+        toast("Choose at least one question type.", ":material/edit:")
+        return False
+    try:
+        with st.spinner("Designing your assessment…"):
+            markdown, questions = assessment.generate_assessment(
+                engine, text, qtypes, int(count), difficulty,
+                subject=subject, grade=grade, focus=focus,
+            )
+    except ValueError as exc:
+        toast(str(exc), ":material/error:")
+        return False
+    except Exception as exc:  # noqa: BLE001
+        toast(friendly_error(exc), ":material/error:")
+        return False
+    ss.quiz_markdown = markdown
+    ss.quiz_questions = questions
+    ss.quiz_result = None
+    ss.quiz_answers = {}
+    ss.quiz_attempt_nonce = int(ss.get("quiz_attempt_nonce") or 0) + 1
+    ss.quiz_difficulty_used = difficulty if difficulty in assessment.DIFFICULTIES else "medium"
+    ss.quiz_source_label = source_label
+    toast(f"Generated {len(questions)} question(s) at {ss.quiz_difficulty_used} difficulty.", ":material/quiz:")
+    return True
+
+
+def quiz_page(engine: SifraEngine) -> None:
+    ss = st.session_state
+    library = doclib.list_documents(limit=200)
+    left, right = st.columns([31, 69], gap="medium")
+
+    with left:
+        with st.container(key="quiz_left"):
+            st.markdown(ui.h("""<div style="padding:.25rem .1rem 0">
+              <div class="eyebrow">Quiz &amp; Assessment</div>
+              <div class="h-card">Assess what matters.</div>
+              <p class="p-muted">Generate source-grounded MCQ, short-answer and long-answer questions.
+              Attempt them here for automatic grading, explanations and adaptive next-step difficulty.</p></div>"""),
+                        unsafe_allow_html=True)
+            if not engine.generation_configured:
+                st.markdown('<div class="note info">' + ui.icon("info", 13) +
+                            '<div>Connect Google Gemini in Providers to generate new quizzes. '
+                            'You can still practise questions already saved in the question bank.</div></div>',
+                            unsafe_allow_html=True)
+
+            st.markdown('<div class="eyebrow" style="margin:.45rem 0 .25rem">Source material</div>', unsafe_allow_html=True)
+            st.radio("Source material", ["workspace", "library", "paste"], key="quiz_source_mode", horizontal=True,
+                     format_func=lambda m: {"workspace": "Workspace source", "library": "Library doc",
+                                            "paste": "Paste text"}.get(m, m),
+                     label_visibility="collapsed")
+            if ss.quiz_source_mode == "library":
+                if library:
+                    ids = [str(r.get("id")) for r in library]
+                    if ss.get("quiz_doc_id") not in ids:
+                        ss.quiz_doc_id = ids[0]
+                    titles = {str(r.get("id")): r.get("title") or "Document" for r in library}
+                    st.selectbox("Library document", ids, key="quiz_doc_id",
+                                 format_func=lambda i: titles.get(str(i), "Document"))
+                else:
+                    st.caption("No library documents yet. Upload one in the Document Library first.")
+            elif ss.quiz_source_mode == "paste":
+                st.text_area("Paste study material", key="quiz_pasted_text", height=120,
+                             placeholder="Paste notes, a transcript or a passage to assess…")
+            else:
+                ws_text = _workspace_source_text()
+                if ws_text:
+                    st.caption(f"Using the active Learning workspace source ({count_words(ws_text):,} words).")
+                else:
+                    st.caption("No approved Learning workspace source yet. Add text, a link or a PDF there, or use Library/Paste.")
+
+            st.markdown('<div class="eyebrow" style="margin:.55rem 0 .25rem">Assessment settings</div>', unsafe_allow_html=True)
+            st.multiselect("Question types", list(assessment.QUIZ_TYPES), key="quiz_types",
+                           format_func=lambda t: assessment.TYPE_LABELS.get(t, t))
+            c1, c2 = st.columns(2, gap="small")
+            with c1:
+                st.number_input("Questions", min_value=1, max_value=20, step=1, key="quiz_count")
+            with c2:
+                st.selectbox("Difficulty", ["adaptive", *assessment.DIFFICULTIES], key="quiz_difficulty",
+                             format_func=lambda d: "Adaptive" if d == "adaptive" else d.title())
+            c3, c4 = st.columns(2, gap="small")
+            with c3:
+                st.text_input("Subject (optional)", key="quiz_subject", placeholder="e.g. Biology")
+            with c4:
+                st.text_input("Class / level (optional)", key="quiz_grade", placeholder="e.g. Grade 8")
+            st.text_input("Focus (optional)", key="quiz_focus", placeholder="e.g. only the light reactions")
+            st.toggle("Use AI to grade written answers", key="quiz_use_ai_grade",
+                      help="Off: fast keyword + completeness grading. On: Gemini also reviews short/long answers when connected.")
+            source_text, _title, source_label = _quiz_source(ss)
+            want_diff = ss.get("quiz_difficulty") or "medium"
+            actual_diff = want_diff
+            if want_diff == "adaptive":
+                actual_diff = (ss.get("quiz_result") or {}).get("next_difficulty") or "medium"
+            generate = st.button("Generate quiz", key="quiz_generate", type="primary", width="stretch",
+                                 disabled=not engine.generation_configured,
+                                 help="Create questions grounded only in the selected source material.")
+            if generate:
+                if _generate_quiz_into_state(engine, source_text, list(ss.get("quiz_types") or []),
+                                             int(ss.get("quiz_count") or 5), actual_diff,
+                                             subject=(ss.get("quiz_subject") or "").strip(),
+                                             grade=(ss.get("quiz_grade") or "").strip(),
+                                             focus=(ss.get("quiz_focus") or "").strip(),
+                                             source_label=source_label):
+                    st.rerun()
+
+            questions = ss.get("quiz_questions") or []
+            if st.button("Save all questions to question bank", key="quiz_save_bank", width="stretch",
+                         disabled=not questions, help="Reuse these questions across quizzes and practice sets."):
+                saved_recs = assessment.save_to_bank(
+                    questions, subject=(ss.get("quiz_subject") or "").strip(),
+                    grade=(ss.get("quiz_grade") or "").strip(),
+                    difficulty=ss.get("quiz_difficulty_used") or "medium",
+                    source_title=ss.get("quiz_source_label") or "",
+                )
+                ss.quiz_saved_msg = f"Saved {len(saved_recs)} question(s) to the bank."
+                toast(ss.quiz_saved_msg, ":material/bookmark_add:")
+                st.rerun()
+            if ss.get("quiz_saved_msg"):
+                st.caption(ss.quiz_saved_msg)
+
+            st.divider()
+            st.markdown('<div class="eyebrow" style="margin:.1rem 0 .25rem">Question bank</div>', unsafe_allow_html=True)
+            st.text_input("Search saved questions", key="quiz_bank_query", placeholder="Search question text…",
+                          label_visibility="collapsed")
+            st.selectbox("Filter bank by type", ["All", *assessment.QUIZ_TYPES], key="quiz_bank_type",
+                         format_func=lambda t: "All types" if t == "All" else assessment.TYPE_LABELS.get(t, t),
+                         label_visibility="collapsed")
+            bank_records = assessment.list_bank(
+                qtype="" if (ss.get("quiz_bank_type") or "All") == "All" else ss.get("quiz_bank_type"),
+                query=(ss.get("quiz_bank_query") or "").strip(), limit=120,
+            )
+            if bank_records:
+                st.caption(f"{len(bank_records)} saved question(s).")
+                if st.button(f"Practise from bank ({min(len(bank_records), 10)})", key="quiz_bank_practice",
+                             width="stretch", help="Load saved bank questions into the attempt panel."):
+                    selected_recs = bank_records[: min(len(bank_records), 10)]
+                    bank_qs = assessment.bank_to_questions(selected_recs)
+                    ss.quiz_questions = bank_qs
+                    ss.quiz_markdown = assessment.render_assessment(bank_qs, title="Question bank practice")
+                    ss.quiz_result = None
+                    ss.quiz_answers = {}
+                    ss.quiz_attempt_nonce = int(ss.get("quiz_attempt_nonce") or 0) + 1
+                    ss.quiz_source_label = "Question bank"
+                    toast(f"Loaded {len(bank_qs)} question(s) from the bank.", ":material/library_books:")
+                    st.rerun()
+                for rec in bank_records[:25]:
+                    rid = rec.get("id", "")
+                    short_q = str(rec.get("question", ""))[:64]
+                    with st.expander(f"{assessment.TYPE_LABELS.get(rec.get('type'), 'Q')} · {short_q}", expanded=False):
+                        st.markdown(f"**{rec.get('question', '')}**")
+                        if rec.get("type") == "mcq":
+                            for opt in rec.get("options") or []:
+                                st.caption(f"{opt.get('letter', '')}) {opt.get('text', '')}")
+                            st.caption(f"Correct answer: {rec.get('answer', '')}")
+                        else:
+                            st.caption(f"Model answer: {rec.get('model_answer', '')}")
+                        if rec.get("difficulty"):
+                            st.caption(f"Difficulty: {rec.get('difficulty')} · Marks: {rec.get('marks', 1)}")
+                        if st.button("Remove from bank", key=f"del_bank_{rid}", width="stretch"):
+                            assessment.delete_bank_question(rid)
+                            toast("Question removed from the bank.", ":material/delete:")
+                            st.rerun()
+            else:
+                st.caption("No questions saved yet. Generate a quiz and save it here for reuse.")
+
+    with right:
+        with st.container(key="quiz_main"):
+            questions = ss.get("quiz_questions") or []
+            if not questions:
+                st.markdown(ui.h("""<div class="empty"><div class="empty-card">
+                  <div class="empty-head"><span class="eyebrow">Assessment studio</span>
+                  <span class="chip">MCQ · Short · Long</span></div>
+                  <div class="empty-title">Generate a quiz. Grade it instantly.</div>
+                  <p class="empty-lead">Choose your source and settings on the left. Sifra writes questions grounded
+                  only in your material, then you can attempt them here for automatic grading, model answers,
+                  explanations and a recommended next difficulty. Save strong questions to the question bank to
+                  reuse them later.</p>
+                  <div class="empty-foot">""" + ui.icon("arrow-right", 12) +
+                  """ Adaptive difficulty · answer keys · auto-evaluation · persistent bank</div>
+                  </div></div>"""), unsafe_allow_html=True)
+            else:
+                total_marks = sum(int(q.get("marks") or 1) for q in questions)
+                type_counts = ", ".join(
+                    f"{sum(1 for q in questions if q.get('type') == t)} {assessment.TYPE_LABELS[t]}"
+                    for t in assessment.QUIZ_TYPES if any(q.get("type") == t for q in questions)
+                )
+                diff_label = ss.get("quiz_difficulty_used") or ss.get("quiz_difficulty") or "medium"
+                st.markdown(ui.h(f"""<div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.1rem .1rem .5rem">
+                  <div><div class="eyebrow">Generated assessment</div>
+                  <div class="ws-title" style="font-size:24px">{len(questions)} questions</div>
+                  <div class="ws-meta"><span>{ui.esc(type_counts)}</span><i></i><span>{total_marks} marks</span><i></i>
+                  <span>{ui.esc(str(diff_label).title())} difficulty</span></div></div>
+                  <div><span class="chip ok">{ui.icon("shield", 11)} Source grounded</span></div></div>"""),
+                            unsafe_allow_html=True)
+                result = ss.get("quiz_result")
+                nonce = int(ss.get("quiz_attempt_nonce") or 0)
+                tabs = st.tabs(["Attempt & auto-grade", "Answer key", "Markdown"])
+
+                with tabs[0]:
+                    if result:
+                        pct = float(result.get("percent") or 0)
+                        tone = "ok" if pct >= 60 else ""
+                        st.markdown(
+                            f'<div class="note {tone}">' + ui.icon("check", 13) +
+                            f'<div><b>Score: {result.get("total_awarded", 0)} / {result.get("total_marks", 0)} '
+                            f'({pct:.1f}%)</b> · Recommended next difficulty: '
+                            f'<b>{ui.esc(str(result.get("next_difficulty", "medium")).title())}</b><br>'
+                            '<span class="tiny">Automatic feedback is shown under each question. '
+                            'Adjust the difficulty or generate the next adaptive quiz.</span></div></div>',
+                            unsafe_allow_html=True,
+                        )
+                        c_retry, c_adapt = st.columns(2, gap="small")
+                        with c_retry:
+                            if st.button("Clear attempt", key="quiz_reset_attempt", width="stretch"):
+                                ss.quiz_result = None
+                                ss.quiz_answers = {}
+                                ss.quiz_attempt_nonce = nonce + 1
+                                st.rerun()
+                        with c_adapt:
+                            next_diff = str(result.get("next_difficulty") or "medium")
+                            if st.button(f"Next quiz · {next_diff.title()}", key="quiz_adapt_next",
+                                         type="primary", width="stretch",
+                                         disabled=not engine.generation_configured,
+                                         help="Generate a fresh quiz at the recommended next difficulty."):
+                                src_text, _t, src_label = _quiz_source(ss)
+                                if _generate_quiz_into_state(
+                                    engine, src_text, list(ss.get("quiz_types") or []),
+                                    int(ss.get("quiz_count") or 5), next_diff,
+                                    subject=(ss.get("quiz_subject") or "").strip(),
+                                    grade=(ss.get("quiz_grade") or "").strip(),
+                                    focus=(ss.get("quiz_focus") or "").strip(),
+                                    source_label=src_label,
+                                ):
+                                    st.rerun()
+
+                    st.markdown('<div class="tiny" style="margin:.35rem 0 .55rem">Answer every question you can, then press '
+                                '<b>Submit &amp; auto-grade</b>. Written answers are graded on key-concept coverage '
+                                '(and optionally by AI).</div>', unsafe_allow_html=True)
+                    result_items = {int(it.get("index", -1)): it for it in (result or {}).get("items", [])}
+                    for idx, q in enumerate(questions):
+                        qtype = q.get("type", "short")
+                        key = f"quiz_ans_{nonce}_{idx}"
+                        st.markdown(
+                            f'<div class="quiz-q"><div class="quiz-num">Question {idx + 1} · '
+                            f'{assessment.TYPE_LABELS.get(qtype, "Question")} · {int(q.get("marks") or 1)} marks</div>'
+                            f'<div style="font-weight:600;color:var(--ink);margin-top:.25rem">{ui.esc(str(q.get("question", "")))}</div></div>',
+                            unsafe_allow_html=True,
+                        )
+                        if qtype == "mcq":
+                            options = [f"{o.get('letter', '')}) {o.get('text', '')}" for o in (q.get("options") or [])]
+                            st.radio(f"Answer for question {idx + 1}", options, index=None, key=key,
+                                     label_visibility="collapsed")
+                        else:
+                            st.text_area(f"Answer for question {idx + 1}", key=key, height=110 if qtype == "short" else 160,
+                                         label_visibility="collapsed",
+                                         placeholder="Write your answer here…")
+                        item = result_items.get(idx)
+                        if item:
+                            is_ok = bool(item.get("correct")) or (
+                                int(item.get("marks") or 1) > 0 and
+                                int(item.get("awarded") or 0) >= max(1, int(item.get("marks") or 1) // 2)
+                            )
+                            cls = "ok" if is_ok else "err"
+                            extra = ""
+                            if qtype != "mcq" and item.get("matched"):
+                                extra = " · matched: " + ", ".join(item.get("matched") or [])
+                            st.markdown(
+                                f'<div class="quiz-feedback {cls}"><b>{int(item.get("awarded", 0))}/{int(item.get("marks", 1))} marks</b> · '
+                                f'{ui.esc(str(item.get("feedback", "")))}{ui.esc(extra)}</div>',
+                                unsafe_allow_html=True,
+                            )
+                    st.write("")
+                    if st.button("Submit & auto-grade", key="quiz_submit", type="primary", width="stretch"):
+                        responses = {i: ss.get(f"quiz_ans_{nonce}_{i}", "") for i in range(len(questions))}
+                        if not any(str(v or "").strip() for v in responses.values()):
+                            toast("Answer at least one question before submitting.", ":material/edit:")
+                        else:
+                            with st.spinner("Grading your attempt…"):
+                                graded = assessment.grade_attempt(
+                                    questions, responses, engine=engine,
+                                    use_ai=bool(ss.get("quiz_use_ai_grade")),
+                                )
+                            ss.quiz_result = graded
+                            ss.quiz_answers = responses
+                            toast(f"Auto-graded: {graded.get('total_awarded', 0)}/{graded.get('total_marks', 0)} marks.",
+                                  ":material/check_circle:")
+                            st.rerun()
+
+                with tabs[1]:
+                    for idx, q in enumerate(questions, 1):
+                        qtype = q.get("type", "short")
+                        st.markdown(f"**Q{idx}. [{assessment.TYPE_LABELS.get(qtype, 'Question')}]** {q.get('question', '')}")
+                        if qtype == "mcq":
+                            for opt in q.get("options") or []:
+                                st.markdown(f"- {opt.get('letter', '')}) {opt.get('text', '')}")
+                            st.markdown(f"**Correct answer:** {q.get('answer', '')}")
+                        else:
+                            st.markdown(f"**Model answer:** {q.get('model_answer', '')}")
+                        if q.get("explanation"):
+                            st.caption(f"Explanation: {q.get('explanation')}")
+                        st.caption(f"Marks: {int(q.get('marks') or 1)} · Difficulty: {q.get('difficulty') or diff_label}")
+                        st.divider()
+
+                with tabs[2]:
+                    st.caption("Plain Markdown — edit, copy or download for your own records.")
+                    st.code(ss.get("quiz_markdown") or assessment.render_assessment(questions), language="markdown")
+                    st.download_button(
+                        "Download quiz (.md)",
+                        data=(ss.get("quiz_markdown") or assessment.render_assessment(questions)).encode("utf-8"),
+                        file_name="sifra-quiz.md", mime="text/markdown", key="quiz_download_md", width="stretch",
+                    )
+
+
+# ============================================================== document library
+def _download_stem(title: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "-", str(title or "document")).strip("-._")[:64]
+    return clean or "document"
+
+
+def handle_library_upload(engine: SifraEngine, uploaded) -> None:
+    ss = st.session_state
+    data = uploaded.getvalue()
+    try:
+        extracted = doclib.extract_document(data, uploaded.name)
+    except doclib.DocumentError as exc:
+        toast(str(exc), ":material/error:")
+        return
+    except Exception as exc:  # noqa: BLE001
+        toast(f"Could not read that file: {exc}", ":material/error:")
+        return
+    summary = doclib.extractive_summary(extracted.text)
+    key_points = doclib.extractive_key_points(extracted.text)
+    rec = doclib.add_document(
+        extracted,
+        subject=(ss.get("lib_upload_subject") or "").strip(),
+        grade=(ss.get("lib_upload_grade") or "").strip(),
+        summary=summary, key_points=key_points,
+    )
+    ss.lib_selected_doc = rec["id"]
+    ss.lib_upload_nonce = int(ss.get("lib_upload_nonce") or 0) + 1
+    ss._last_lib_upload = ""
+    note = extracted.compression_note or "No further compression was needed"
+    toast(f"Added “{rec['title']}” to the library · {note}.", ":material/library_books:")
+
+
+def documents_page(engine: SifraEngine) -> None:
+    ss = st.session_state
+    library = doclib.list_documents(limit=300)
+    if ss.get("lib_subject_filter") not in {"All", *doclib.library_subjects()}:
+        ss.lib_subject_filter = "All"
+    if ss.get("lib_grade_filter") not in {"All", *doclib.library_grades()}:
+        ss.lib_grade_filter = "All"
+    ids = [str(r.get("id")) for r in library]
+    selected_chat = [str(d) for d in (ss.get("lib_chat_doc_ids") or []) if str(d) in ids]
+    if selected_chat != list(ss.get("lib_chat_doc_ids") or []):
+        ss.lib_chat_doc_ids = selected_chat
+
+    left, right = st.columns([31, 69], gap="medium")
+    with left:
+        with st.container(key="lib_left"):
+            st.markdown(ui.h("""<div style="padding:.25rem .1rem 0">
+              <div class="eyebrow">Document Library</div>
+              <div class="h-card">Your course, searchable.</div>
+              <p class="p-muted">Upload PDF, DOCX, PPTX, TXT, Markdown, CSV, HTML or image files. Sifra compresses each
+              upload, extracts the text, writes an automatic summary and key points, and lets you search or chat
+              across several documents at once. Images use OCR when available on the server.</p></div>"""), unsafe_allow_html=True)
+
+            st.markdown('<div class="eyebrow" style="margin:.45rem 0 .25rem">Add a document</div>', unsafe_allow_html=True)
+            c_sub, c_grade = st.columns(2, gap="small")
+            with c_sub:
+                st.text_input("Subject", key="lib_upload_subject", placeholder="e.g. Biology")
+            with c_grade:
+                st.text_input("Class / grade", key="lib_upload_grade", placeholder="e.g. Grade 8")
+            uploaded = st.file_uploader(
+                "Upload PDF, DOCX, PPTX, TXT, MD, CSV, HTML or image",
+                type=[e.lstrip(".") for e in DOC_EXTENSIONS],
+                key=f"lib_uploader_{ss.get('lib_upload_nonce', 0)}",
+                help="Uploads are compressed before processing. Large files are limited to keep the library fast.",
+            )
+            if uploaded is not None:
+                data = uploaded.getvalue()
+                sig = f"{uploaded.name}:{len(data)}"
+                if sig != ss.get("_last_lib_upload"):
+                    ss._last_lib_upload = sig
+                    handle_library_upload(engine, uploaded)
+                    st.rerun()
+
+            st.markdown('<div class="eyebrow" style="margin:.55rem 0 .25rem">Search &amp; filter</div>', unsafe_allow_html=True)
+            st.text_input("Search documents", key="lib_query",
+                          placeholder="Search titles, subjects, grades, tags or full text…", label_visibility="collapsed")
+            c_fs, c_fg = st.columns(2, gap="small")
+            with c_fs:
+                st.selectbox("Subject filter", ["All", *doclib.library_subjects()], key="lib_subject_filter",
+                             label_visibility="collapsed")
+            with c_fg:
+                st.selectbox("Grade filter", ["All", *doclib.library_grades()], key="lib_grade_filter",
+                             label_visibility="collapsed")
+
+            # Multi-document chat
+            st.markdown('<div class="eyebrow" style="margin:.55rem 0 .25rem">Chat with documents</div>', unsafe_allow_html=True)
+            if library:
+                title_map = {str(r.get("id")): f"{r.get('title') or 'Document'}" for r in library}
+                st.multiselect("Select documents", ids, key="lib_chat_doc_ids",
+                               format_func=lambda i: title_map.get(str(i), "Document"),
+                               placeholder="Choose one or more documents…", label_visibility="collapsed")
+                st.text_input("Ask across selected documents", key="lib_chat_query",
+                              placeholder="Ask a question across the selected documents…", label_visibility="collapsed")
+                c_ask, c_open = st.columns(2, gap="small")
+                with c_ask:
+                    ask = st.button("Ask now", key="lib_chat_ask", width="stretch", type="primary",
+                                    disabled=not bool(ss.get("lib_chat_doc_ids")))
+                with c_open:
+                    if st.button("Open in AI Assistant", key="lib_chat_open", width="stretch",
+                                 disabled=not bool(ss.get("lib_chat_doc_ids")),
+                                 help="Continue this conversation in the full AI Assistant with these documents attached."):
+                        ss.chat_docs = list(ss.get("lib_chat_doc_ids") or [])
+                        q_open = (ss.get("lib_chat_query") or "").strip()
+                        if q_open:
+                            ss.chat_pending_prompt = {"prompt": q_open, "display": q_open}
+                        _set_page("chat")
+                        st.rerun()
+                if ask:
+                    q = (ss.get("lib_chat_query") or "").strip()
+                    chosen = list(ss.get("lib_chat_doc_ids") or [])
+                    if not q:
+                        toast("Write a question for the selected documents.", ":material/edit:")
+                    elif not chat_ready(engine):
+                        toast("Sifra is not connected. Connect Google Gemini in Providers or start a free local model.",
+                              ":material/info:")
+                    else:
+                        context = doclib.combined_context(chosen)
+                        try:
+                            with st.spinner("Reading selected documents…"):
+                                stream = local_llm.stream_chat_reply(
+                                    engine, [{"role": "user", "content": q}], context,
+                                    requested=ss.get("chat_backend"),
+                                )
+                                answer = "".join(stream).strip()
+                            ss.lib_chat_answer = answer or "The model returned an empty reply. Try rephrasing the question."
+                        except Exception as exc:  # noqa: BLE001
+                            msg = str(exc) if isinstance(exc, local_llm.LocalLLMError) else friendly_error(exc)
+                            ss.lib_chat_answer = f"**Error:** {msg}"
+                        st.rerun()
+            else:
+                st.caption("Upload at least one document to search it and chat across multiple documents.")
+
+            st.divider()
+            st.markdown('<div class="eyebrow" style="margin:.1rem 0 .3rem">Your documents</div>', unsafe_allow_html=True)
+            filtered = doclib.list_documents(
+                query=(ss.get("lib_query") or "").strip(),
+                subject="" if ss.lib_subject_filter == "All" else ss.lib_subject_filter,
+                grade="" if ss.lib_grade_filter == "All" else ss.lib_grade_filter,
+                limit=300,
+            )
+            if not filtered:
+                st.caption("No documents match yet. Upload a file above or adjust the search and filters.")
+            else:
+                st.caption(f"{len(filtered)} of {len(library)} document(s) shown")
+                with st.container(height=360, border=False):
+                    for rec in filtered:
+                        rid = str(rec.get("id"))
+                        active = rid == str(ss.get("lib_selected_doc") or "")
+                        c_btn, c_del = st.columns([5, 1], gap="small", vertical_alignment="center")
+                        with c_btn:
+                            label = f":material/description: {rec.get('title') or 'Document'}"
+                            if st.button(label, key=f"lib_open_{rid}", width="stretch",
+                                         type="primary" if active else "tertiary",
+                                         help=f"{rec.get('kind', 'document')} · {rec.get('words', 0):,} words"):
+                                ss.lib_selected_doc = rid
+                                st.rerun()
+                        with c_del:
+                            if st.button(":material/delete:", key=f"lib_delete_{rid}", width="stretch",
+                                         help="Delete this document"):
+                                doclib.delete_document(rid)
+                                if str(ss.get("lib_selected_doc")) == rid:
+                                    ss.lib_selected_doc = ""
+                                toast("Document deleted from the library.", ":material/delete:")
+                                st.rerun()
+                        meta = " · ".join(x for x in [
+                            rec.get("subject") or "", rec.get("grade") or "",
+                            f"{rec.get('words', 0):,} words",
+                        ] if x)
+                        if meta:
+                            st.caption(meta)
+
+    with right:
+        with st.container(key="lib_main"):
+            query = (ss.get("lib_query") or "").strip()
+            if ss.get("lib_chat_answer"):
+                st.markdown('<div class="eyebrow">Chat answer across selected documents</div>', unsafe_allow_html=True)
+                with st.container(key="lib_chat_answer"):
+                    st.markdown(ss.lib_chat_answer)
+                if st.button("Clear answer", key="lib_chat_clear"):
+                    ss.lib_chat_answer = ""
+                    st.rerun()
+                st.divider()
+
+            if query:
+                hits = doclib.search_documents(
+                    query,
+                    subject="" if ss.lib_subject_filter == "All" else ss.lib_subject_filter,
+                    grade="" if ss.lib_grade_filter == "All" else ss.lib_grade_filter,
+                    max_hits=25,
+                )
+                st.markdown(f'<div class="eyebrow">Search results for “{ui.esc(query)}”</div>', unsafe_allow_html=True)
+                if not hits:
+                    st.markdown('<div class="note">' + ui.icon("search", 13) +
+                                '<div>No matches in the library. Try a different keyword or clear the filters.</div></div>',
+                                unsafe_allow_html=True)
+                for hit in hits:
+                    hid = str(hit.get("doc_id"))
+                    st.markdown(ui.h(f'<div style="padding:.5rem .1rem 0"><b>{ui.esc(str(hit.get("title", "Document")))}</b> '
+                                     f'<span class="tiny"> · {hit.get("matches", 0)} match(es) · {ui.esc(str(hit.get("subject", "")))} '
+                                     f'{ui.esc(str(hit.get("grade", "")))}</span></div>'), unsafe_allow_html=True)
+                    for sn in hit.get("snippets") or []:
+                        st.markdown(
+                            '<div style="font-size:12px;line-height:1.55;background:var(--surface-2);border:1px solid var(--line);'
+                            'border-radius:10px;padding:.5rem .65rem;margin:.25rem 0">…' +
+                            ui.esc(str(sn.get("before", ""))) +
+                            '<mark style="background:var(--accent-soft);color:var(--accent-ink);padding:0 2px;border-radius:4px">' +
+                            ui.esc(str(sn.get("match", ""))) + '</mark>' +
+                            ui.esc(str(sn.get("after", ""))) + '…</div>',
+                            unsafe_allow_html=True,
+                        )
+                    if st.button("Open this document", key=f"lib_hit_{hid}", help="Open the full document"):
+                        ss.pending = {"lib_query": "", "lib_selected_doc": hid}
+                        st.rerun()
+                    st.divider()
+
+            active = doclib.load_document(ss.get("lib_selected_doc")) if ss.get("lib_selected_doc") else None
+            if not active:
+                if query:
+                    pass
+                elif not library:
+                    st.markdown(ui.h("""<div class="empty"><div class="empty-card">
+                      <div class="empty-head"><span class="eyebrow">Document Intelligence</span>
+                      <span class="chip">PDF · DOCX · PPTX · TXT · MD · CSV · HTML · Images</span></div>
+                      <div class="empty-title">Upload once. Search, summarise, chat.</div>
+                      <p class="empty-lead">Add your textbook chapters, worksheets or notes. Sifra compresses the upload,
+                      extracts clean text, prepares an automatic summary and key points, and organises everything by
+                      subject and class. Search inside documents, ask questions across several files, or send a
+                      document straight into the workspace or Mind Map Studio.</p>
+                      <div class="empty-foot">""" + ui.icon("arrow-right", 12) +
+                      """ Upload compression · in-document search · auto summaries · multi-document chat</div>
+                      </div></div>"""), unsafe_allow_html=True)
+                else:
+                    st.markdown(ui.h(f"""<div class="empty"><div class="empty-card">
+                      <div class="empty-head"><span class="eyebrow">Library overview</span>
+                      <span class="chip">{len(library)} document(s)</span></div>
+                      <div class="empty-title">Pick a document to begin.</div>
+                      <p class="empty-lead">Choose a document on the left to preview its extracted text, edit its
+                      title, subject or class, regenerate an AI summary, search inside it, or open it in the
+                      Learning workspace and Mind Map Studio.</p>
+                      <div class="empty-foot">{ui.icon("arrow-right", 12)} Auto summaries and key points are ready for each file</div>
+                      </div></div>"""), unsafe_allow_html=True)
+            else:
+                rid = str(active.get("id"))
+                title = active.get("title") or "Document"
+                st.markdown(ui.h(f"""<div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.1rem .1rem .5rem">
+                  <div style="min-width:0"><div class="eyebrow">Document intelligence</div>
+                  <div class="ws-title" style="font-size:24px">{ui.esc(title)}</div>
+                  <div class="ws-meta"><span>{ui.esc(str(active.get('kind', 'document')).upper())}</span><i></i>
+                  <span>{active.get('pages', 1)} page(s)</span><i></i>
+                  <span>{active.get('words', 0):,} words</span><i></i>
+                  <span>{ui.esc(active.get('subject') or 'No subject yet')}</span><i></i>
+                  <span>{ui.esc(active.get('grade') or 'No class yet')}</span></div></div>
+                  <div><span class="chip ok">{ui.icon("check", 11)} Ready to chat</span></div></div>"""),
+                            unsafe_allow_html=True)
+                comp_note = active.get("compression_note") or ""
+                if comp_note:
+                    st.markdown('<div class="tiny">Upload processing: ' + ui.esc(comp_note) + '</div>',
+                                unsafe_allow_html=True)
+                if active.get("warnings"):
+                    st.markdown('<div class="note">' + ui.icon("alert", 13) + '<div>' +
+                                "<br>".join(ui.esc(str(w)) for w in active.get("warnings")[:4]) + '</div></div>',
+                                unsafe_allow_html=True)
+
+                c_ws, c_mm = st.columns(2, gap="small")
+                with c_ws:
+                    if st.button("Use as workspace source", key="lib_use_source", width="stretch",
+                                 help="Load this document into the Learning workspace source review."):
+                        if guard_replace_source():
+                            if load_source(
+                                "document", active.get("text", ""), title,
+                                active.get("filename") or title,
+                                meta={"pages": active.get("pages", 1), "subject": active.get("subject", ""),
+                                      "grade": active.get("grade", ""), "library_doc": rid,
+                                      "compression": comp_note},
+                            ):
+                                ss.source_compression = comp_note
+                                _set_page("workspace")
+                                toast("Document loaded into the Learning workspace — review and approve the source.",
+                                      ":material/folder_open:")
+                                st.rerun()
+                with c_mm:
+                    if st.button("Open in Mind Map Studio", key="lib_to_mindmap", width="stretch",
+                                 help="Use this document as the mind map source."):
+                        ss.mm_source_mode = "library"
+                        ss.mm_doc_id = rid
+                        _set_page("mindmap")
+                        st.rerun()
+
+                # Summary + key points
+                summary = active.get("summary") or ""
+                points = active.get("key_points") or []
+                c_sum_head, c_sum_btn = st.columns([3, 1.2], vertical_alignment="center")
+                with c_sum_head:
+                    st.markdown('<div class="eyebrow" style="margin-top:.5rem">Summary &amp; key points</div>',
+                                unsafe_allow_html=True)
+                with c_sum_btn:
+                    if st.button("Refresh with AI", key="lib_summarize_btn", width="stretch",
+                                 help="Regenerate the summary and key points (Gemini when connected, extractive otherwise)."):
+                        with st.spinner("Summarising document…"):
+                            new_summary, new_points = doclib.summarize_document(engine, active.get("text", ""))
+                        if new_summary:
+                            active["summary"] = new_summary
+                            active["key_points"] = new_points or points
+                            doclib.save_document(active)
+                            toast("Summary and key points refreshed.", ":material/auto_awesome:")
+                            st.rerun()
+                if summary or points:
+                    if summary:
+                        st.markdown(f'<div class="note info">' + ui.icon("sparkles", 13) +
+                                    f'<div>{ui.esc(summary)}</div></div>', unsafe_allow_html=True)
+                    if points:
+                        st.markdown("".join(f"<li style='font-size:12.5px;line-height:1.6'>{ui.esc(str(p))}</li>" for p in points[:8])
+                                    .join(["<ul style='margin:.25rem 0 .5rem 1.1rem;padding:0'>", "</ul>"]),
+                                    unsafe_allow_html=True)
+                else:
+                    st.caption("No summary yet — press Refresh with AI.")
+
+                with st.expander("Organise: title, subject and class", expanded=False):
+                    e_title = st.text_input("Title", value=title, key=f"lib_edit_title_{rid}")
+                    c_es, c_eg = st.columns(2, gap="small")
+                    with c_es:
+                        e_subject = st.text_input("Subject", value=active.get("subject") or "",
+                                                  key=f"lib_edit_subject_{rid}", placeholder="e.g. Biology")
+                    with c_eg:
+                        e_grade = st.text_input("Class / grade", value=active.get("grade") or "",
+                                                key=f"lib_edit_grade_{rid}", placeholder="e.g. Grade 8")
+                    if st.button("Save details", key="lib_save_meta", width="stretch"):
+                        doclib.update_document(rid, title=e_title.strip() or title,
+                                               subject=e_subject.strip(), grade=e_grade.strip())
+                        toast("Document details updated.", ":material/save:")
+                        st.rerun()
+
+                c_dl1, c_dl2 = st.columns(2, gap="small")
+                with c_dl1:
+                    st.download_button("Download .md", data=active.get("text", "").encode("utf-8"),
+                                       file_name=f"{_download_stem(title)}.md", mime="text/markdown",
+                                       key=f"lib_dl_md_{rid}", width="stretch")
+                with c_dl2:
+                    st.download_button("Download .txt", data=active.get("text", "").encode("utf-8"),
+                                       file_name=f"{_download_stem(title)}.txt", mime="text/plain",
+                                       key=f"lib_dl_txt_{rid}", width="stretch")
+
+                st.markdown('<div class="eyebrow" style="margin:.55rem 0 .25rem">Extracted text</div>',
+                            unsafe_allow_html=True)
+                st.text_area("Extracted text preview", value=active.get("text", ""), height=340, disabled=True,
+                             key=f"lib_preview_{rid}", label_visibility="collapsed")
+
+
+# ============================================================== mind map studio
+def _mindmap_source(ss) -> tuple[str, str, str]:
+    mode = ss.get("mm_source_mode") or "workspace"
+    if mode == "library":
+        doc_id = ss.get("mm_doc_id") or ""
+        rec = doclib.load_document(doc_id) if doc_id else None
+        if rec:
+            return str(rec.get("text", "")), str(rec.get("title") or "Mind map"), str(rec.get("title") or "Library document")
+        return "", "Mind map", ""
+    if mode == "paste":
+        return (ss.get("mm_pasted") or "").strip(), "Mind map", "Pasted material"
+    text = _workspace_source_text()
+    return text, ss.topic or "Mind map", ss.get("source_label") or "Learning workspace"
+
+
+def mindmap_page(engine: SifraEngine) -> None:
+    ss = st.session_state
+    library = doclib.list_documents(limit=200)
+    left, right = st.columns([30, 70], gap="medium")
+    with left:
+        with st.container(key="mm_left"):
+            st.markdown(ui.h("""<div style="padding:.25rem .1rem 0">
+              <div class="eyebrow">Mind Map &amp; Concept Studio</div>
+              <div class="h-card">See the whole idea.</div>
+              <p class="p-muted">Turn a source into a radial mind map, an ordered flowchart and a related-concept map.
+              Sifra builds a strong offline outline from your material and uses Gemini for richer outlines when connected.</p></div>"""),
+                        unsafe_allow_html=True)
+            st.markdown('<div class="eyebrow" style="margin:.45rem 0 .25rem">Source material</div>', unsafe_allow_html=True)
+            st.radio("Source material", ["workspace", "library", "paste"], key="mm_source_mode", horizontal=True,
+                     format_func=lambda m: {"workspace": "Workspace source", "library": "Library doc",
+                                            "paste": "Paste text"}.get(m, m),
+                     label_visibility="collapsed")
+            if ss.mm_source_mode == "library":
+                if library:
+                    ids = [str(r.get("id")) for r in library]
+                    if ss.get("mm_doc_id") not in ids:
+                        ss.mm_doc_id = ids[0]
+                    titles = {str(r.get("id")): r.get("title") or "Document" for r in library}
+                    st.selectbox("Library document", ids, key="mm_doc_id",
+                                 format_func=lambda i: titles.get(str(i), "Document"))
+                else:
+                    st.caption("No library documents yet. Upload one in the Document Library first.")
+            elif ss.mm_source_mode == "paste":
+                st.text_area("Paste text to map", key="mm_pasted", height=150,
+                             placeholder="Paste a chapter summary, notes or an article…")
+            else:
+                ws = _workspace_source_text()
+                if ws:
+                    st.caption(f"Using the active Learning workspace source ({count_words(ws):,} words).")
+                else:
+                    st.caption("No approved Learning workspace source yet. Add one there, or use Library/Paste.")
+
+            text, src_title, _label = _mindmap_source(ss)
+            if st.button("Generate mind map", key="mm_generate", type="primary", width="stretch",
+                         disabled=not bool(_mindmap_source(ss)[0].strip()),
+                         help="Build a mind map, flowchart and related-concept chips from the selected material."):
+                if not text.strip():
+                    toast("Add or paste some material first.", ":material/edit:")
+                else:
+                    with st.spinner("Mapping the material…"):
+                        tree, method = mindmap.outline_with_ai(engine, text, src_title)
+                    ss.mm_tree = tree
+                    ss.mm_title = tree.get("name") or src_title
+                    ss.mm_method = method
+                    ss.mm_related = mindmap.related_concepts(text)
+                    ss.mm_steps = mindmap.extract_flow_steps(text)
+                    ss.mm_flow_steps = list(ss.mm_steps)
+                    toast(f"Mind map ready ({mindmap.count_nodes(tree)} nodes).", ":material/hub:")
+                    st.rerun()
+
+            if ss.get("mm_tree"):
+                method_label = "Gemini-enhanced outline" if ss.get("mm_method") == "ai" else "Offline outline from your source"
+                st.markdown(f'<div class="note info" style="margin-top:.5rem">' + ui.icon("network", 13) +
+                            f'<div><b>{ui.esc(ss.mm_title or "Mind map")}</b><br>'
+                            f'<span class="tiny">{mindmap.count_nodes(ss.mm_tree)} nodes · {method_label} · '
+                            f'{len(ss.get("mm_related") or [])} related concepts · {len(ss.get("mm_steps") or [])} flow steps</span>'
+                            '</div></div>', unsafe_allow_html=True)
+                if not engine.generation_configured:
+                    st.caption("Connect Google Gemini in Providers for richer AI-written outlines; the offline map already works from your source.")
+
+            st.markdown('<div class="eyebrow" style="margin:.55rem 0 .25rem">How it works</div>', unsafe_allow_html=True)
+            st.markdown('<div class="tiny">1. Choose a source.<br>2. Generate the map.<br>'
+                        '3. Explore the radial mind map, ordered flowchart and related concepts.<br>'
+                        '4. Download Markdown/JSON or append the outline to your Notes.</div>', unsafe_allow_html=True)
+
+    with right:
+        with st.container(key="mm_main"):
+            tree = ss.get("mm_tree")
+            if not tree:
+                st.markdown(ui.h("""<div class="empty"><div class="empty-card">
+                  <div class="empty-head"><span class="eyebrow">Visual study studio</span>
+                  <span class="chip">Mind map · Flowchart · Concepts</span></div>
+                  <div class="empty-title">Turn a chapter into a visual map.</div>
+                  <p class="empty-lead">Choose the Learning workspace source, a document from your library, or paste text.
+                  Sifra extracts the central topic, main branches and leaves into a radial mind map, detects an ordered
+                  process for a flowchart, and lists the related concepts worth connecting next.</p>
+                  <div class="empty-foot">""" + ui.icon("arrow-right", 12) +
+                  """ Radial mind map · flowchart visualisation · related concepts · Markdown &amp; JSON export</div>
+                  </div></div>"""), unsafe_allow_html=True)
+            else:
+                related = list(ss.get("mm_related") or [])
+                steps = list(ss.get("mm_steps") or [])
+                title = ss.get("mm_title") or tree.get("name") or "Mind map"
+                st.markdown(ui.h(f"""<div style="display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:.1rem .1rem .4rem">
+                  <div><div class="eyebrow">Mind map &amp; visualisation</div>
+                  <div class="ws-title" style="font-size:24px">{ui.esc(title)}</div>
+                  <div class="ws-meta"><span>{mindmap.count_nodes(tree)} nodes</span><i></i>
+                  <span>{len(related)} related concepts</span><i></i><span>{len(steps)} flow steps</span></div></div>
+                  <div><span class="chip ok">{ui.icon("shield", 11)} Source grounded</span></div></div>"""),
+                            unsafe_allow_html=True)
+                tabs = st.tabs(["Mind map", "Flowchart", "Related concepts", "Export"])
+                with tabs[0]:
+                    st.plotly_chart(mindmap.mindmap_figure(tree, theme=ss.theme), width="stretch",
+                                    config={"displayModeBar": False}, key="mm_plot")
+                    with st.expander("Outline as text", expanded=False):
+                        st.markdown(mindmap.outline_to_markdown(tree))
+                with tabs[1]:
+                    if steps:
+                        st.plotly_chart(mindmap.flowchart_figure(steps, theme=ss.theme), width="stretch",
+                                        config={"displayModeBar": False}, key="mm_flow_plot")
+                        st.caption("Mermaid flowchart source — copy into any Mermaid-aware editor.")
+                        st.code(mindmap.flowchart_mermaid(steps), language="mermaid")
+                    else:
+                        st.markdown('<div class="note">' + ui.icon("info", 13) +
+                                    '<div>No ordered steps were detected in this material. Try a process-oriented '
+                                    'source (for example a cycle or method) to see a flowchart.</div></div>',
+                                    unsafe_allow_html=True)
+                with tabs[2]:
+                    if related:
+                        chips = "".join(
+                            f'<span style="display:inline-flex;align-items:center;gap:.3rem;font-size:12px;font-weight:600;'
+                            f'background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:.35rem .75rem;'
+                            f'color:var(--ink)">{ui.icon("sparkles", 11)} {ui.esc(c)}</span>'
+                            for c in related
+                        )
+                        st.markdown('<div style="display:flex;flex-wrap:wrap;gap:.45rem;padding:.25rem 0 .65rem">' +
+                                    chips + '</div>', unsafe_allow_html=True)
+                        st.caption("These terms recur most often alongside the central idea and make useful discussion prompts or revision links.")
+                    else:
+                        st.caption("No related concepts were detected.")
+                with tabs[3]:
+                    md = mindmap.mindmap_markdown(tree, related, steps)
+                    js = mindmap.mindmap_json(tree, related, steps)
+                    c_md, c_js = st.columns(2, gap="small")
+                    with c_md:
+                        st.download_button("Download Markdown", data=md.encode("utf-8"),
+                                           file_name="sifra-mindmap.md", mime="text/markdown",
+                                           key="mm_dl_md", width="stretch")
+                    with c_js:
+                        st.download_button("Download JSON", data=js.encode("utf-8"),
+                                           file_name="sifra-mindmap.json", mime="application/json",
+                                           key="mm_dl_json", width="stretch")
+                    if st.button("Append outline to Learning workspace Notes", key="mm_append_notes",
+                                 width="stretch",
+                                 help="Add the Markdown outline to the Notes output in the Learning workspace."):
+                        existing = ss.docs.get("notes", "").rstrip()
+                        ss.docs["notes"] = (existing + ("\n\n" if existing else "") + md).strip()
+                        ss.touched.add("notes")
+                        ss.nonce["notes"] = int(ss.nonce.get("notes") or 0) + 1
+                        ss.approved = False
+                        ss.approved_at = None
+                        toast("Outline appended to Learning workspace Notes.", ":material/notes:")
+                        st.rerun()
+                    st.caption("The Markdown keeps the hierarchy as headings and bullets; the JSON is useful for other tools.")
+
+
+# ============================================================== shell: sidebar, topbar, main
 def render_sidebar(engine: SifraEngine) -> None:
     ss = st.session_state
+    labels = {page: (label, icon_name) for page, label, icon_name in NAV_ITEMS}
     with st.sidebar:
-        st.markdown(ui.sidebar_brand(__version__), unsafe_allow_html=True)
+        st.markdown(ui.sidebar_brand(), unsafe_allow_html=True)
+        if st.button(":material/home: Home page", key="nav_landing", width="stretch", type="tertiary",
+                     help="Back to the Sifra landing page"):
+            _set_page("landing")
+            st.rerun()
         st.markdown('<div class="nav-label">Workspace</div>', unsafe_allow_html=True)
-        for page, label, icon_name in NAV_ITEMS:
+        for page in NAV_PRIMARY:
+            label, icon_name = labels[page]
             active = ss.page_nav == page
             if st.button(f"{icon_name}  {label}", key=f"nav_{page}", width="stretch",
                          type="primary" if active else "tertiary"):
-                ss.page_nav = page
-                ss.page = page
+                _set_page(page)
+                st.rerun()
+        st.markdown('<div class="nav-label">Tools</div>', unsafe_allow_html=True)
+        for page in NAV_TOOLS:
+            label, icon_name = labels[page]
+            active = ss.page_nav == page
+            if st.button(f"{icon_name}  {label}", key=f"nav_{page}", width="stretch",
+                         type="primary" if active else "tertiary"):
+                _set_page(page)
                 st.rerun()
         st.markdown('<div class="nav-label">Configuration</div>', unsafe_allow_html=True)
         provider_settings_popover(engine)
-        st.markdown(ui.sidebar_footer(__version__), unsafe_allow_html=True)
+        st.markdown(ui.sidebar_footer(), unsafe_allow_html=True)
+
+
+def render_topbar(page_title: str) -> None:
+    ss = st.session_state
+    with st.container(key="topbar"):
+        c_title, c_right = st.columns([8.2, 1.8], vertical_alignment="center")
+        with c_title:
+            st.markdown(f'<div class="sf-topbar-title"><span class="dot"></span>{ui.esc(page_title)}</div>',
+                        unsafe_allow_html=True)
+        with c_right:
+            c_theme, c_avatar = st.columns([1, 1], gap="small", vertical_alignment="center")
+            with c_theme:
+                label = ":material/light_mode:" if ss.theme == "dark" else ":material/dark_mode:"
+                help_text = "Switch to light theme" if ss.theme == "dark" else "Switch to dark theme"
+                if st.button(label, key="theme_toggle", help=help_text):
+                    ss.theme = "dark" if ss.theme == "light" else "light"
+                    st.rerun()
+            with c_avatar:
+                st.markdown('<div style="display:flex;justify-content:flex-end">'
+                            '<span class="sf-avatar" title="Teacher">S</span></div>', unsafe_allow_html=True)
 
 
 def status_for(ss) -> tuple[str, str]:
@@ -2520,39 +3917,46 @@ def main() -> None:
     sync_editors()
     sync_artifact_edits()
     ss = st.session_state
+    ss.page = ss.page_nav if ss.get("page_nav") in PAGES else "landing"
+    ui.apply_theme(ss.theme, landing=(ss.page == "landing"))
+
+    if ss.page == "landing":
+        render_landing()
+        flush_toasts()
+        return
+
     _models = get_available_models()
     if _models and ss_get("selected_model") not in _models:
         ss.selected_model = _models[0]
     engine = get_engine()
-    ss.page = ss.page_nav if ss.get("page_nav") in PAGES else "workspace"
-    date_label = datetime.now().strftime("%a, %d %b")
 
     section_titles = {
         "workspace": "Learning workspace",
         "transcription": "Voice-to-Text",
-        "chat": "AI companion chat",
+        "chat": "AI Assistant",
+        "quiz": "Quiz & Assessment",
+        "documents": "Document Library",
+        "mindmap": "Mind Map Studio",
         "custom": "Custom command studio",
     }
-    with st.container(key="hdr"):
-        hdr_slot = st.empty()
-        label, tone = status_for(ss)
-        hdr_slot.markdown(ui.header(label, tone, date_label, section_titles.get(ss.page, "Learning workspace")),
-                          unsafe_allow_html=True)
 
     render_sidebar(engine)
+    render_topbar(section_titles.get(ss.page, "Learning workspace"))
 
     if ss.page == "transcription":
         transcription_page(engine)
     elif ss.page == "chat":
         chat_page(engine)
+    elif ss.page == "quiz":
+        quiz_page(engine)
+    elif ss.page == "documents":
+        documents_page(engine)
+    elif ss.page == "mindmap":
+        mindmap_page(engine)
     elif ss.page == "custom":
         custom_page(engine)
     else:
-        left, right = st.columns([32, 68], gap="medium")
-        with right:
-            workspace_panel(engine)
-        with left:
-            source_panel(engine)
+        workspace_page(engine)
 
     flush_toasts()
 

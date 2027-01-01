@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; font-family: "Segoe UI", system-ui, sans-serif; }
+  button {
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+    height: 38px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    color: var(--ink, #0B1B3A); background: var(--surface, #fff); border: 1px solid var(--line, #E2E8F5);
+    transition: all .15s ease; white-space: nowrap;
+  }
+  button:hover { border-color: var(--blue, #3F5BD9); color: var(--blue, #3F5BD9); }
+  button.recording { background: #FDECEA; border-color: #B42318; color: #B42318; animation: pulse 1.1s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(180,35,24,.14); } }
+  #msg { font-size: 11px; color: var(--muted, #566785); margin-left: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #3F5BD9; display: inline-block; }
+  button.recording .dot { background: #B42318; }
+</style>
+</head>
+<body>
+<button id="mic" type="button" title="Voice input"><span class="dot"></span><span id="label">Speak</span></button><span id="msg"></span>
+<script>
+(function () {
+  const button = document.getElementById("mic");
+  const label = document.getElementById("label");
+  const msg = document.getElementById("msg");
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  let listening = false;
+  let lastFinal = "";
+
+  function sendToStreamlit(value) {
+    window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setComponentValue", value: value, dataType: "json" }, "*");
+  }
+  function stop() {
+    listening = false;
+    button.classList.remove("recording");
+    label.textContent = "Speak";
+    msg.textContent = "";
+  }
+  button.addEventListener("click", function () {
+    if (!SpeechRecognition) {
+      msg.textContent = "Voice input works in Chrome or Edge.";
+      return;
+    }
+    if (listening && recognition) {
+      try { recognition.stop(); } catch (e) {}
+      stop();
+      return;
+    }
+    recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+    lastFinal = "";
+    recognition.onstart = function () { listening = true; button.classList.add("recording"); label.textContent = "Listening…"; msg.textContent = "Speak now"; };
+    recognition.onresult = function (event) {
+      let interim = "";
+      let finalText = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += t; else interim += t;
+      }
+      if (finalText) lastFinal = (lastFinal + " " + finalText).trim();
+      msg.textContent = lastFinal || interim;
+    };
+    recognition.onerror = function (event) {
+      stop();
+      msg.textContent = event.error === "not-allowed" ? "Microphone permission was blocked." : "Voice input unavailable right now.";
+    };
+    recognition.onend = function () {
+      stop();
+      if (lastFinal.trim()) {
+        msg.textContent = "Added to the prompt";
+        sendToStreamlit(lastFinal.trim());
+      }
+    };
+    try { recognition.start(); } catch (e) { stop(); msg.textContent = "Could not start the microphone."; }
+  });
+  window.addEventListener("message", function (event) {
+    if (event.data && event.data.type === "streamlit:render") {
+      const args = (event.data && event.data.args) || {};
+      document.documentElement.style.setProperty("--ink", args.ink || "#0B1B3A");
+      document.documentElement.style.setProperty("--surface", args.surface || "#fff");
+      document.documentElement.style.setProperty("--line", args.line || "#E2E8F5");
+      document.documentElement.style.setProperty("--muted", args.muted || "#566785");
+      document.documentElement.style.setProperty("--blue", args.blue || "#3F5BD9");
+    }
+  });
+  window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }, "*");
+  window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: 46 }, "*");
+})();
+</script>
+</body>
+</html>

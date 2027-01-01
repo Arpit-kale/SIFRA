@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Sifra">
+  <defs>
+    <linearGradient id="orbit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F7B733"/>
+      <stop offset=".5" stop-color="#FFD66B"/>
+      <stop offset="1" stop-color="#E89A12"/>
+    </linearGradient>
+    <linearGradient id="sphere" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".36" stop-color="#F7F9FF"/>
+      <stop offset=".57" stop-color="#E2E8FF"/>
+      <stop offset=".62" stop-color="#7E8AFF"/>
+      <stop offset=".66" stop-color="#3040BE"/>
+      <stop offset=".76" stop-color="#0F2D6E"/>
+      <stop offset="1" stop-color="#06163C"/>
+    </linearGradient>
+    <radialGradient id="node" cx=".35" cy=".3" r=".8">
+      <stop offset="0" stop-color="#FFE48A"/>
+      <stop offset=".55" stop-color="#F4AC22"/>
+      <stop offset="1" stop-color="#D6820E"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="ball"><circle cx="256" cy="256" r="166"/></clipPath>
+  </defs>
+  <circle cx="256" cy="256" r="226" fill="none" stroke="url(#orbit)" stroke-width="16"/>
+  <circle cx="394" cy="88" r="28" fill="url(#node)"/>
+  <circle cx="98" cy="384" r="20" fill="url(#node)"/>
+  <circle cx="256" cy="256" r="170" fill="url(#sphere)" stroke="#081B42" stroke-width="6"/>
+  <g clip-path="url(#ball)">
+    <rect x="86" y="344" width="340" height="20" rx="10" fill="#545CFF" opacity=".8" filter="url(#glow)"/>
+    <path d="M92 362 Q256 410 420 362" fill="none" stroke="#FFFFFF" stroke-width="6" opacity=".92"/>
+    <path d="M96 374 Q256 422 416 374" fill="none" stroke="#7884FF" stroke-width="5" opacity=".7"/>
+    <g fill="#0B2559">
+      <circle cx="196" cy="130" r="4"/><circle cx="218" cy="122" r="4"/><circle cx="240" cy="117" r="4"/>
+      <circle cx="262" cy="115" r="4"/><circle cx="284" cy="117" r="4"/><circle cx="306" cy="122" r="4"/>
+      <circle cx="328" cy="130" r="4"/>
+      <circle cx="204" cy="148" r="3.6"/><circle cx="226" cy="141" r="3.6"/><circle cx="248" cy="137" r="3.6"/>
+      <circle cx="270" cy="135" r="3.6"/><circle cx="292" cy="137" r="3.6"/><circle cx="314" cy="141" r="3.6"/>
+      <circle cx="336" cy="148" r="3.6"/>
+    </g>
+  </g>
+  <text x="256" y="292" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="92" font-weight="700" fill="#0B2559">Sifra</text>
+  <circle cx="252" cy="220" r="7" fill="#F2A91A"/>
+</svg>

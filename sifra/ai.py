@@ -41,7 +41,14 @@ from .prompts import (
     TRANSCRIPT_FORMAT,
     TRANSCRIPT_PROMPT,
 )
-from .providers import ProviderAdapter, ProviderError, build_provider, is_transient_error
+from .keypool import KeyPool, get_key_pool
+from .providers import (
+    ProviderAdapter,
+    ProviderError,
+    build_provider,
+    classify_provider_error,
+    is_transient_error,
+)
 from .textutils import (
     chunk_text,
     clean_extracted_text,
@@ -55,6 +62,9 @@ logger = logging.getLogger("sifra.ai")
 MAX_PARALLEL_PARTS = TRANSCRIBE_MAX_WORKERS   # max 4 transcription workers
 POLL_INTERVAL_S = 0.5
 RETRIES_PER_MODEL = 2
+# When every key is cooling down after a quota error, wait up to this many seconds for the
+# nearest key to recover before surfacing an error. Multiple keys/workers rarely hit this.
+KEY_POOL_MAX_WAIT_S = 120.0
 FILE_READY_TIMEOUT_S = DEFAULT_TRANSCRIBE_TIMEOUT_S
 TRANSCRIBE_HTTP_TIMEOUT_MS = int(FILE_READY_TIMEOUT_S * 1000)
 # Backwards-compatible alias: chunks are 4 minutes (240 s) with a 2 s overlap.
@@ -79,8 +89,12 @@ FRIENDLY = {
                      "into shorter files.",
     "TRANSCRIBE_FAILED": "A recording section could not be transcribed after automatic "
                          "retries. Please try again, or try a shorter or clearer recording.",
-    "EMPTY_RESPONSE": "Sifra One returned an empty draft. Please try again.",
-    "GENERIC": "Sifra One could not finish that request. Please try again.",
+    "EMPTY_RESPONSE": "Sifra returned an empty draft. Please try again.",
+    "KEY_QUOTA": "All Gemini keys are temporarily busy or rate-limited. Sifra rotates keys "
+                 "automatically; please try again in about a minute.",
+    "KEY_AUTH": "Google Gemini could not authenticate the workspace keys. Ask your workspace "
+                "administrator to update the Gemini keys in the deployment settings, then refresh.",
+    "GENERIC": "Sifra could not finish that request. Please try again.",
 }
 
 
@@ -91,7 +105,12 @@ def friendly_error(exc: BaseException) -> str:
         return exc.message
     text = str(exc).lower()
     if any(t in text for t in ("connection", "timed out", "timeout", "network")):
-        return "Sifra One could not reach the model service. Check your connection and try again."
+        return "Sifra could not reach the model service. Check your connection and try again."
+    kind = classify_provider_error(exc)[0]
+    if kind == "quota":
+        return FRIENDLY["KEY_QUOTA"]
+    if kind == "auth":
+        return FRIENDLY["KEY_AUTH"]
     return FRIENDLY["GENERIC"]
 
 
@@ -149,12 +168,16 @@ def merge_transcript_parts(parts: Sequence[str], max_overlap_words: int = 40) ->
 
 class SifraEngine:
     def __init__(self, config: EngineConfig):
-        self.keys = list(config.api_keys)
+        self.keys = list(dict.fromkeys(
+            str(key).strip() for key in config.api_keys if str(key).strip()
+        ))
         self.models = list(config.models)
         self.provider_name = (getattr(config, "provider", "") or "gemini").lower()
         self.transcription_provider = (config.transcription_provider or "gemini").lower()
         t_models = list(getattr(config, "transcription_models", None) or [])
         self.transcription_models = t_models or list(self.models)
+        # Shared process-wide pool so cooldowns survive Streamlit reruns and coordinate threads.
+        self._key_pool: KeyPool = get_key_pool(self.keys)
 
     # ------------------------------------------------------------------ plumbing
     @property
@@ -183,25 +206,52 @@ class SifraEngine:
         return build_provider(self.provider_name, client_or_provider)
 
     def _with_key(self, op: Callable[[ProviderAdapter], str | dict], timeout_ms: int = 120_000):
-        """Run `op` with each key in turn; the first success wins."""
+        """Run ``op`` across the rotating key pool; the first success wins.
+
+        Keys are picked round-robin. Quota/rate-limit failures bench that key for its
+        cooldown and immediately move to the next key; invalid keys are benched for longer.
+        If every key is briefly cooling from quota, wait for the nearest recovery (bounded)
+        and retry rather than failing the bulk job.
+        """
         if not self.keys:
             raise SifraError("NOT_CONFIGURED", FRIENDLY["NOT_CONFIGURED"])
+        pool = self._key_pool
         last: BaseException | None = None
-        for key in self.keys:
-            try:
-                provider = build_provider(self.provider_name, self._client(key, timeout_ms))
-                return op(provider)
-            except SifraError as exc:
-                if exc.code in {"AUDIO_UNREADABLE"}:
-                    raise
-                last = exc
-            except ProviderError as exc:
-                if exc.code == "AUDIO_UNREADABLE":
-                    raise SifraError("AUDIO_UNREADABLE", exc.message) from exc
-                last = exc
-            except Exception as exc:  # network / quota / invalid key -> next key
-                last = exc
-        assert last is not None
+        budget = max(0.0, float(KEY_POOL_MAX_WAIT_S))
+        attempted: set[str] = set()
+        while True:
+            key = pool.next_key(exclude=attempted)
+            if key is not None:
+                attempted.add(key)
+                try:
+                    provider = build_provider(self.provider_name, self._client(key, timeout_ms))
+                    result = op(provider)
+                    pool.mark_success(key)
+                    return result
+                except SifraError as exc:
+                    if exc.code in {"AUDIO_UNREADABLE"}:
+                        raise
+                    pool.mark_failure(key, exc)
+                    last = exc
+                except ProviderError as exc:
+                    if exc.code == "AUDIO_UNREADABLE":
+                        raise SifraError("AUDIO_UNREADABLE", exc.message) from exc
+                    pool.mark_failure(key, exc)
+                    last = exc
+                except Exception as exc:  # noqa: BLE001 - classified by the key pool
+                    pool.mark_failure(key, exc)
+                    last = exc
+                continue
+            wait_s = pool.recoverable_wait()
+            if wait_s is not None and wait_s <= budget:
+                logger.info("All Gemini keys are cooling down; waiting %.1fs for quota reset.", wait_s)
+                time.sleep(wait_s)
+                budget -= wait_s
+                attempted.clear()
+                continue
+            break
+        if last is None:
+            last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
         raise last
 
     def _generate(
@@ -226,6 +276,10 @@ class SifraEngine:
                     break  # empty -> try next model rather than retrying
                 except Exception as exc:  # noqa: BLE001 - classified below
                     last = exc
+                    # Quota/auth failures belong to this key: let _with_key rotate immediately
+                    # instead of burning retries and every model on the same exhausted key.
+                    if classify_provider_error(exc)[0] in {"quota", "auth"}:
+                        raise
                     if not is_transient_error(exc):
                         break
                     if attempt + 1 < RETRIES_PER_MODEL:
@@ -277,10 +331,15 @@ class SifraEngine:
             except ProviderError as exc:
                 if exc.code == "AUDIO_UNREADABLE":
                     raise SifraError("AUDIO_UNREADABLE", exc.message) from exc
+                if classify_provider_error(exc)[0] in {"quota", "auth"}:
+                    raise
                 last = exc
                 if exc.code == "AUDIO_TIMEOUT":
                     break
             except Exception as exc:  # noqa: BLE001 - try the next model/key
+                # Quota/auth belongs to this key: _with_key benches it and rotates immediately.
+                if classify_provider_error(exc)[0] in {"quota", "auth"}:
+                    raise
                 last = exc
         if last is None:
             last = SifraError("TRANSCRIBE_FAILED", FRIENDLY["TRANSCRIBE_FAILED"])
@@ -522,6 +581,8 @@ class SifraEngine:
                         break
                     except Exception as exc:  # noqa: BLE001 - classified below
                         last = exc
+                        if classify_provider_error(exc)[0] in {"quota", "auth"}:
+                            raise
                         if not is_transient_error(exc):
                             break
                         if attempt + 1 < RETRIES_PER_MODEL:
@@ -554,13 +615,28 @@ class SifraEngine:
         if not self.keys:
             raise SifraError("NOT_CONFIGURED", FRIENDLY["NOT_CONFIGURED"])
 
+        pool = self._key_pool
         last: BaseException | None = None
-        for key in self.keys:
+        budget = max(0.0, float(KEY_POOL_MAX_WAIT_S))
+        attempted: set[str] = set()
+        while True:
+            key = pool.next_key(exclude=attempted)
+            if key is None:
+                wait_s = pool.recoverable_wait()
+                if wait_s is not None and wait_s <= budget:
+                    logger.info("All Gemini keys are cooling down; waiting %.1fs for quota reset.", wait_s)
+                    time.sleep(wait_s)
+                    budget -= wait_s
+                    attempted.clear()
+                    continue
+                break
+            attempted.add(key)
+            key_failed = False
             provider = build_provider(self.provider_name, self._client(key, 300_000))
             for model in self.models:
                 for attempt in range(RETRIES_PER_MODEL):
+                    produced = False
                     try:
-                        produced = False
                         for text in provider.stream(
                             model,
                             formatted,
@@ -571,6 +647,7 @@ class SifraEngine:
                             produced = True
                             yield text
                         if produced:
+                            pool.mark_success(key)
                             return
                         last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
                         break
@@ -579,11 +656,17 @@ class SifraEngine:
                         if produced:
                             # Text was already streamed to the teacher: retrying another model
                             # would duplicate the partial reply, so surface the error instead.
+                            pool.mark_failure(key, exc)
                             raise
-                        if not is_transient_error(exc):
+                        kind = classify_provider_error(exc)[0]
+                        if kind in {"quota", "auth"} or not is_transient_error(exc):
+                            pool.mark_failure(key, exc)
+                            key_failed = True
                             break
                         if attempt + 1 < RETRIES_PER_MODEL:
                             time.sleep(min(8.0, (2 ** attempt) + random.random()))
+                if key_failed:
+                    break
         if last is None:
             last = SifraError("EMPTY_RESPONSE", FRIENDLY["EMPTY_RESPONSE"])
         raise last

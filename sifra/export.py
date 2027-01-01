@@ -58,7 +58,7 @@ def file_stem(topic: str, date: datetime) -> str:
     base = re.sub(r"[^\w\s-]", "", topic.lower().encode("ascii", "ignore").decode())
     base = re.sub(r"[\s_]+", "-", base)
     base = re.sub(r"-+", "-", base).strip("-")[:64]
-    return f"sifra-one-{base or 'learning-material'}-{date:%Y-%m-%d}"
+    return f"sifra-{base or 'learning-material'}-{date:%Y-%m-%d}"
 
 
 def _require_approval(p: ExportPayload):
@@ -180,7 +180,7 @@ class _SifraDoc(BaseDocTemplate):
     def __init__(self, buf, payload: ExportPayload):
         super().__init__(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm,
                          topMargin=24 * mm, bottomMargin=20 * mm,
-                         title=f"Sifra One - {payload.topic}", author="Sifra One Teacher Companion")
+                         title=f"Sifra - {payload.topic}", author="Sifra - AI Teaching Workspace")
         self.payload = payload
         self.section_label = ""
         w, h = A4
@@ -205,7 +205,7 @@ class _SifraDoc(BaseDocTemplate):
         canvas.saveState()
         canvas.setFont(f["sans"], 6.4)
         canvas.setFillColor(MUTED)
-        canvas.drawString(18 * mm, h - 12 * mm, "SIFRA TEACHER COMPANION")
+        canvas.drawString(18 * mm, h - 12 * mm, "SIFRA - AI TEACHING WORKSPACE")
         canvas.drawRightString(w - 18 * mm, h - 12 * mm, self.section_label.upper())
         canvas.setStrokeColor(LINE)
         canvas.setLineWidth(0.3)
@@ -239,7 +239,7 @@ def export_pdf(p: ExportPayload) -> bytes:
     doc = _SifraDoc(buf, p)
     f = _fonts()
     story = [Spacer(1, 38 * mm),
-             Paragraph("SIFRA TEACHER COMPANION", st["eyebrow"]),
+             Paragraph("SIFRA - AI TEACHING WORKSPACE", st["eyebrow"]),
              Paragraph(escape(p.topic), ParagraphStyle(
                  "cover_title", fontName=f["serif"], fontSize=36, leading=40, textColor=FOREST,
                  spaceAfter=14)),
@@ -314,7 +314,7 @@ def export_docx(p: ExportPayload) -> bytes:
     normal.paragraph_format.line_spacing = 1.3
 
     hp = sec.header.paragraphs[0]
-    _style_run(hp.add_run("SIFRA TEACHER COMPANION"), size=7, color="64748B", bold=True)
+    _style_run(hp.add_run("SIFRA - AI TEACHING WORKSPACE"), size=7, color="64748B", bold=True)
     fp = sec.footer.paragraphs[0]
     fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     _style_run(fp.add_run(f"{p.topic[:60]}  ·  Page "), size=8, color="64748B")
@@ -323,7 +323,7 @@ def export_docx(p: ExportPayload) -> bytes:
     # cover
     for _ in range(5):
         d.add_paragraph()
-    _style_run(d.add_paragraph().add_run("SIFRA TEACHER COMPANION"), size=9, color="A9865B", bold=True)
+    _style_run(d.add_paragraph().add_run("SIFRA - AI TEACHING WORKSPACE"), size=9, color="A9865B", bold=True)
     tp = d.add_paragraph()
     _style_run(tp.add_run(p.topic), size=32, color="1E293B", font="Georgia")
     _style_run(d.add_paragraph().add_run("Learning material prepared from a lecture recording"),
@@ -429,7 +429,7 @@ def export_json(p: ExportPayload) -> bytes:
             "text": strip_markdown(content).strip(),
         })
     payload = {
-        "schema": "sifra-one.learning-material.v1",
+        "schema": "sifra.learning-material.v1",
         "topic": p.topic,
         "source": p.source_name,
         "prepared": p.date.date().isoformat(),

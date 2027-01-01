@@ -49,7 +49,7 @@ def test_txt_export_is_plain_text_with_titled_sections():
 
 def test_json_export_is_structured_with_markdown_and_plain_text():
     payload = json.loads(export_json(_payload()).decode("utf-8"))
-    assert payload["schema"] == "sifra-one.learning-material.v1"
+    assert payload["schema"] == "sifra.learning-material.v1"
     assert payload["topic"] == "Photosynthesis Basics"
     assert payload["source"] == "photosynthesis.pdf"
     assert payload["prepared"] == "2026-03-14"
@@ -78,4 +78,4 @@ def test_pdf_and_docx_exports_still_work():
 
 def test_file_stem_is_slugged_and_dated():
     assert file_stem("Photosynthesis: Light & Dark!", datetime(2026, 3, 14)) == \
-        "sifra-one-photosynthesis-light-dark-2026-03-14"
+        "sifra-photosynthesis-light-dark-2026-03-14"

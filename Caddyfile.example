@@ -1,0 +1,31 @@
+# Copy to /etc/caddy/Caddyfile and replace the domain.
+# Caddy obtains and renews a free Let's Encrypt certificate automatically.
+# Keep Cloudflare DNS on "DNS only" (grey cloud) for the simplest HTTP-01 setup.
+
+sifra.example.com {
+    encode zstd gzip
+
+    # Caddy has no body-size limit by default. The directive below (Caddy 2.10+) makes the
+    # large-upload allowance explicit; omit it if your Caddy build does not support it.
+    # request_body {
+    #     max_size 100GB
+    # }
+
+    reverse_proxy 127.0.0.1:8501 {
+        # Flush immediately so Streamlit chat streaming and progress updates stay responsive.
+        flush_interval -1
+    }
+}
+
+# Optional password protection (the app itself has no login screen):
+# 1) caddy hash-password --plaintext 'use-a-long-password'
+# 2) Uncomment and paste the hash:
+#
+# sifra.example.com {
+#     basic_auth {
+#         teacher $2a$14$REPLACE_WITH_HASH
+#     }
+#     reverse_proxy 127.0.0.1:8501 {
+#         flush_interval -1
+#     }
+# }

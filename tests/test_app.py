@@ -1,4 +1,4 @@
-"""Headless tests of the Teacher Companion UI: on-demand generation, Gemini only, v2 workflows."""
+"""Headless tests of the Sifra UI: on-demand generation, Gemini only, approval and review workflows."""
 import hashlib
 import io
 import math
@@ -71,6 +71,7 @@ def new_app(tmp_path, monkeypatch, calls=None):
     monkeypatch.setattr(SifraEngine, "generate_section", lambda self, s, t, n=None: calls(s, t, n))
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception, at.exception
+    pick(at, "page_nav", "workspace")
     return at, calls
 
 
@@ -292,6 +293,7 @@ def test_not_configured_shows_guidance_and_gemini_only(tmp_path, monkeypatch):
     cache.CACHE_DIR = tmp_path / "c"
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception, at.exception
+    pick(at, "page_nav", "workspace")
     ss = at.session_state
     assert "llm_provider" not in ss and "openrouter_selected_model" not in ss
     assert ss["use_cache"] is True
@@ -594,13 +596,13 @@ def test_review_views_have_requested_order(tmp_path, monkeypatch):
     assert "ins_scope" not in at.session_state
 
 
-def test_upload_limit_defaults_to_200_mb_and_is_capped(monkeypatch):
+def test_upload_limit_defaults_to_100_gb_and_is_capped(monkeypatch):
     from sifra.config import MAX_AUDIO_MB_CAP, get_max_audio_mb
 
     monkeypatch.delenv("MAX_AUDIO_MB", raising=False)
-    assert get_max_audio_mb() == 200
+    assert get_max_audio_mb() == 102400
     config_toml = (Path(__file__).resolve().parents[1] / ".streamlit" / "config.toml").read_text(encoding="utf-8")
-    assert "maxUploadSize = 200" in config_toml
+    assert "maxUploadSize = 102400" in config_toml
     monkeypatch.setenv("MAX_AUDIO_MB", "120000")
     assert get_max_audio_mb() == MAX_AUDIO_MB_CAP == 102400
     monkeypatch.setenv("MAX_AUDIO_MB", "500")
@@ -769,7 +771,7 @@ def test_openrouter_is_removed_and_gemini_is_the_only_provider(tmp_path, monkeyp
     assert eng2.generation_configured is True and eng2.transcription_configured is True
 
 
-# ------------------------------------------------------------------ v2: UI fixes & new workflows
+# ------------------------------------------------------------------ UI fixes & review workflows
 def test_source_panel_header_renders_a_clean_source_loaded_chip(tmp_path, monkeypatch):
     """The reported screenshot bug: raw Python/f-string text and an overlapping pill must be gone."""
     at, _ = ready_app(tmp_path, monkeypatch)
@@ -785,6 +787,7 @@ def test_ui_never_shows_internal_env_names_or_typos(tmp_path, monkeypatch):
     cache.CACHE_DIR = tmp_path / "c"
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception, at.exception
+    pick(at, "page_nav", "workspace")
     texts: list[str] = []
     for page in ("workspace", "transcription", "chat", "custom"):
         pick(at, "page_nav", page)
@@ -1019,6 +1022,7 @@ def test_gemini_model_dropdown_lists_gemini_models_only(tmp_path, monkeypatch):
     cache.CACHE_DIR = tmp_path / "cache"
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception, at.exception
+    pick(at, "page_nav", "workspace")
     box = next(s for s in at.selectbox if s.key == "selected_model")
     assert list(box.options) == ["gemini-3.6-flash", "gemini-3.5-flash"]
     assert all("gemini" in str(o).lower() for o in box.options)

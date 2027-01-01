@@ -1,0 +1,11 @@
+.git
+.venv
+__pycache__
+**/__pycache__
+.pytest_cache
+.sifra_cache
+sifra_inbox
+data
+.env
+.streamlit/secrets.toml
+*.pyc

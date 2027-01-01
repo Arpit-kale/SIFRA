@@ -1,4 +1,4 @@
-"""Persistence v2: transcript library metadata/search/rename and multi-thread chat history."""
+"""Persistence: transcript library metadata/search/rename and multi-thread chat history."""
 import time
 from datetime import datetime
 

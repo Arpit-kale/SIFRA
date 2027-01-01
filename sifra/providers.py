@@ -1,4 +1,4 @@
-"""Provider adapters: one clean seam between Sifra One's app logic and the AI vendor.
+"""Provider adapters: one clean seam between Sifra's app logic and the AI vendor.
 
 The rest of the app only talks to ``SifraEngine``. Each provider implements
 ``ProviderAdapter`` so a new vendor can be added later by registering another adapter
@@ -6,6 +6,7 @@ without rewriting app logic. Google Gemini is the only registered provider today
 """
 from __future__ import annotations
 
+import re
 import time
 from abc import ABC, abstractmethod
 from typing import Iterator
@@ -36,6 +37,107 @@ def is_transient_error(exc: BaseException) -> bool:
     if any(token in msg for token in TRANSIENT_ERROR_MARKERS):
         return True
     return isinstance(exc, (TimeoutError, ConnectionError))
+
+
+# ------------------------------------------------------------------ key-rotation error classes
+QUOTA_COOLDOWN_S = 65.0
+AUTH_COOLDOWN_S = 3600.0
+
+_QUOTA_MARKERS = (
+    "429", "resource_exhausted", "resource exhausted", "rate limit", "rate_limit",
+    "ratelimit", "too many requests", "quota", "exceeded your current quota",
+    "requests_per_minute", "requests per minute", "free_tier", "free tier",
+)
+_AUTH_MARKERS = (
+    "api_key_invalid", "api key not valid", "api key invalid", "invalid api key",
+    "api key expired", "invalid_api_key", "unauthenticated", "unauthorized",
+    "permission_denied", "permission denied", "forbidden", "401", "403",
+    "billing", "service disabled", "api is not enabled",
+)
+_SERVER_MARKERS = (
+    "500", "502", "503", "504", "unavailable", "overloaded", "deadline",
+    "timeout", "timed out", "connection reset", "connection aborted", "temporarily",
+)
+_RETRY_DELAY_RE = re.compile(
+    r"(?:retry[_ ]?delay|retry[_ ]?after|retry in|retry after)['\"]?\s*[:=]?\s*['\"]?"
+    r"(\d+(?:\.\d+)?)\s*(?:ms|s)?",
+    re.IGNORECASE,
+)
+
+
+def _error_blob(exc: BaseException) -> str:
+    """Compact error text for classification. Never logged or shown to users."""
+    parts = [type(exc).__name__, str(exc)]
+    if isinstance(exc, ProviderError):
+        parts.append(str(exc.code))
+        parts.append(str(exc.message))
+    for attr in ("code", "status", "status_code", "message"):
+        value = getattr(exc, attr, None)
+        if value is not None:
+            parts.append(str(value))
+    for attr in ("details", "response_json"):
+        value = getattr(exc, attr, None)
+        if value is not None:
+            try:
+                parts.append(str(value)[:4000])
+            except Exception:
+                pass
+    return " ".join(parts).lower()
+
+
+def _retry_delay_s(blob: str) -> float | None:
+    match = _RETRY_DELAY_RE.search(blob)
+    if not match:
+        return None
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return None
+    if "ms" in match.group(0).lower():
+        value /= 1000.0
+    return value if value > 0 else None
+
+
+def classify_provider_error(exc: BaseException) -> tuple[str, float]:
+    """Classify a provider failure as quota / auth / transient / other.
+
+    The returned number is a suggested per-key cooldown in seconds. Quota errors are
+    rate or daily-limit exhaustion (rotate immediately and cool the key down); auth errors
+    are invalid/disabled keys (skip for a long time); transient server/network failures
+    are retried without benching the key; other client errors do not poison the key.
+    """
+    if isinstance(exc, ProviderError):
+        code = str(exc.code).upper()
+        if code == "AUDIO_UNREADABLE":
+            return "other", 0.0
+        if code == "RATE_LIMITED":
+            return "quota", QUOTA_COOLDOWN_S
+        if code == "TRANSIENT":
+            return "transient", 0.0
+        if code == "TIMEOUT":
+            return "transient", 0.0
+        if code == "EMPTY_RESPONSE":
+            return "other", 0.0
+    blob = _error_blob(exc)
+    if any(marker in blob for marker in _QUOTA_MARKERS):
+        delay = _retry_delay_s(blob)
+        cooldown = max(5.0, min((delay + 1.0) if delay else QUOTA_COOLDOWN_S, 900.0))
+        return "quota", cooldown
+    if any(marker in blob for marker in _AUTH_MARKERS):
+        return "auth", AUTH_COOLDOWN_S
+    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+        marker in blob for marker in _SERVER_MARKERS
+    ):
+        return "transient", 0.0
+    return "other", 0.0
+
+
+def is_quota_error(exc: BaseException) -> bool:
+    return classify_provider_error(exc)[0] == "quota"
+
+
+def is_auth_error(exc: BaseException) -> bool:
+    return classify_provider_error(exc)[0] == "auth"
 
 
 class ProviderAdapter(ABC):

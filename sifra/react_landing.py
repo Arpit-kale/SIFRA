@@ -160,7 +160,7 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
 
       const openWorkspace = (e) => {{
         e.preventDefault();
-        window.open("https://sifra-v2.streamlit.app/", "_blank", "noopener,noreferrer");
+        window.open("https://sifra-v2.streamlit.app/~/+/?page=workspace", "_blank", "noopener,noreferrer");
       }};
 
       return (
@@ -188,7 +188,7 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
                   {{dark ? "☀" : "☾"}}
                 </button>
                 <a
-                  href="https://sifra-v2.streamlit.app/"
+                  href="https://sifra-v2.streamlit.app/~/+/?page=workspace"
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={{openWorkspace}}
@@ -216,7 +216,7 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
                   <KW color="emerald">mind maps</KW>.
                 </p>
                 <div className="flex flex-wrap gap-3">
-                  <a href="https://sifra-v2.streamlit.app/" target="_blank" rel="noopener noreferrer" onClick={{openWorkspace}} className="rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB] text-white font-semibold text-sm px-6 py-3 shadow hover:-translate-y-0.5 active:scale-95 transition-all">
+                  <a href="https://sifra-v2.streamlit.app/~/+/?page=workspace" target="_blank" rel="noopener noreferrer" onClick={{openWorkspace}} className="rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB] text-white font-semibold text-sm px-6 py-3 shadow hover:-translate-y-0.5 active:scale-95 transition-all">
                     Try Sifra →
                   </a>
                   <a href="#what-is-sifra" onClick={{(e) => navTo(e, "#what-is-sifra")}} className="rounded-full border border-[#E2E8F0] dark:border-white/15 px-6 py-3 text-sm font-semibold hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] transition-colors">

@@ -2973,26 +2973,15 @@ def render_landing() -> None:
     ss = st.session_state
     st.markdown(
         '<style>'
-        '.st-key-landing_cta{display:flex;justify-content:center;padding:16px 0 32px;width:100%!important;position:relative;z-index:10;}'
-        '.st-key-landing_cta button{border-radius:999px!important;min-height:44px!important;padding:0 24px!important;'
-        'background:var(--ld-accent,#F59E0B)!important;color:#0B0F19!important;border:none!important;font-weight:700!important;'
-        'box-shadow:0 8px 24px rgba(245,158,11,.25)!important;transition:transform .2s ease,box-shadow .2s ease!important;}'
-        '.st-key-landing_cta button:hover{transform:translateY(-2px)!important;box-shadow:0 12px 28px rgba(245,158,11,.35)!important;}'
-        '.st-key-landing_cta button:active{transform:scale(0.98)!important;}'
+        '.block-container{padding:0!important;max-width:100%!important;}'
+        'header,footer,[data-testid="stToolbar"],[data-testid="stSidebar"],'
+        '[data-testid="stSidebarCollapsedControl"]{display:none!important;}'
+        'iframe{position:fixed;inset:0;width:100vw!important;height:100vh!important;'
+        'border:none!important;z-index:100;}'
         '</style>',
         unsafe_allow_html=True,
     )
     react_landing.render_react_landing(theme=ss.theme, logo_uri=ui._logo_data_uri(), height=860)
-    with st.container(key="landing_theme"):
-        label = ":material/light_mode:" if ss.theme == "dark" else ":material/dark_mode:"
-        if st.button(label, key="landing_theme_btn",
-                     help="Switch to light theme" if ss.theme == "dark" else "Switch to dark theme"):
-            ss.theme = "dark" if ss.theme == "light" else "light"
-            st.rerun()
-    with st.container(key="landing_cta"):
-        if st.button(":material/arrow_forward: Open Sifra workspace", key="landing_enter", type="primary"):
-            _set_page("workspace")
-            st.rerun()
 
 
 # ============================================================== quiz & assessment studio

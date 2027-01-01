@@ -73,10 +73,10 @@ def landing_html(logo_uri: str | None = None) -> str:
     )
 
     values = [
-        ("shield", "Source-faithful", f"Stays close to your {kw('material')}, flags {kw('uncertainty', 'gold')} instead of inventing facts, and keeps the original untouched."),
-        ("check-circle", "Teacher-led", f"Nothing is generated automatically and nothing is {kw('exported')} without your approval."),
-        ("sparkles", "One calm workspace", f"{kw('Recordings')}, PDFs, {kw('chat', 'gold')}, assessments and mind maps live together in one focused place."),
-        ("zap", "Fast, free-friendly AI", f"Uploads are {kw('compressed')} first, and chat runs on free {kw('open-source', 'gold')} models when you prefer."),
+        ("shield", "Source-faithful", f"Stays close to your {kw('material')}, flags {kw('uncertainty')} instead of inventing facts, and keeps the {kw('original untouched')}."),
+        ("check-circle", "Teacher-led", f"Nothing is generated {kw('automatically')} and nothing is {kw('exported')} without your {kw('approval')}."),
+        ("sparkles", "One calm workspace", f"{kw('Recordings')}, {kw('PDFs')}, {kw('chat')}, {kw('assessments')} and {kw('mind maps')} live together in one focused place."),
+        ("zap", "Fast, free-friendly AI", f"Uploads are {kw('compressed')} first, and chat runs on free {kw('open-source')} models when you prefer."),
     ]
     values_html = "".join(
         f'<div class="ld-value"><div class="ic">{icon(ic_name, 16)}</div><b>{title}</b><span>{body}</span></div>'
@@ -84,17 +84,17 @@ def landing_html(logo_uri: str | None = None) -> str:
     )
 
     features = [
-        ("message", "", "Sifra AI Assistant", f"Chat with full {kw('teaching context')}. Simplify ideas, plan lessons and get answers grounded in your material.",
+        ("message", "", "Sifra AI Assistant", f"Chat with full {kw('teaching context')}. {kw('Simplify ideas')}, {kw('plan lessons')} and get answers {kw('grounded')} in your material.",
          ["Slash commands", "Voice &amp; read-aloud", "Open-source option"]),
-        ("clipboard", "gold", "AI Quiz &amp; Assessment Generator", f"Create MCQ, short and long-answer {kw('questions', 'gold')} with answer keys, explanations and auto-grading.",
+        ("clipboard", "gold", "AI Quiz &amp; Assessment Generator", f"Create {kw('MCQ')}, {kw('short and long-answer')} questions with {kw('answer keys')}, explanations and {kw('auto-grading')}.",
          ["Adaptive difficulty", "Question bank", "Auto evaluation"]),
-        ("library", "", "Advanced Document Intelligence", f"Upload PDF, DOCX, PPTX, TXT, CSV and HTML. Organise by subject and {kw('chat across files')}.",
+        ("library", "", "Advanced Document Intelligence", f"Upload {kw('PDF, DOCX, PPTX')}, TXT, CSV and HTML. Organise by {kw('subject')} and {kw('chat across files')}.",
          ["Subject &amp; class", "Full-text search", "Summaries"]),
-        ("network", "gold", "AI Mind Map &amp; Concept Generator", f"Turn any chapter into an interactive {kw('mind map', 'gold')}, related concepts and visual flowcharts.",
+        ("network", "gold", "AI Mind Map &amp; Concept Generator", f"Turn any chapter into an interactive {kw('mind map')}, {kw('related concepts')} and visual {kw('flowcharts')}.",
          ["Interactive maps", "Flowcharts", "MD &amp; JSON export"]),
-        ("file-text", "", "Teacher-Reviewed Learning Workspace", f"Turn a lecture or PDF into a {kw('transcript')}, structured notes, summary, flashcards and quizzes.",
+        ("file-text", "", "Teacher-Reviewed Learning Workspace", f"Turn a lecture or PDF into a {kw('transcript')}, {kw('structured notes')}, {kw('summary')}, {kw('flashcards')} and {kw('quizzes')}.",
          ["Transcript &amp; notes", "Flashcards", "PDF &amp; Word export"]),
-        ("mic", "gold", "Voice-to-Text with Smart Compression", f"Compress audio and video before processing, transcribe {kw('long sessions', 'gold')} and keep a searchable library.",
+        ("mic", "gold", "Voice-to-Text with Smart Compression", f"{kw('Compress')} audio and video before processing, transcribe {kw('long sessions')} and keep a {kw('searchable library')}.",
          ["Smart compression", "Parallel chunks", "Searchable library"]),
     ]
     features_html = ""
@@ -106,10 +106,10 @@ def landing_html(logo_uri: str | None = None) -> str:
         )
 
     steps = [
-        ("01", "Bring your material", f"Upload audio, video, PDF, DOCX, PPTX or text. {kw('Sifra')} compresses first and extracts clean text."),
-        ("02", "Review &amp; approve", f"Check the {kw('transcript')} or text, edit if you like, and approve the exact source every output uses."),
-        ("03", "Learn, chat &amp; create", f"Generate notes, summaries, {kw('flashcards', 'gold')}, quizzes and mind maps on demand — never clutter."),
-        ("04", "Approve &amp; export", f"Review the result, approve it and export {kw('PDF')}, Word, Markdown or JSON when ready."),
+        ("01", "Bring your material", f"Upload {kw('audio, video')}, {kw('PDF, DOCX, PPTX')} or text. {kw('Sifra')} compresses first and extracts {kw('clean text')}."),
+        ("02", "Review &amp; approve", f"Check the {kw('transcript')} or text, {kw('edit')} if you like, and {kw('approve')} the exact source every output uses."),
+        ("03", "Learn, chat &amp; create", f"Generate {kw('notes')}, summaries, {kw('flashcards')}, {kw('quizzes')} and {kw('mind maps')} on demand — never clutter."),
+        ("04", "Approve &amp; export", f"Review the result, {kw('approve')} it and export {kw('PDF')}, {kw('Word')}, {kw('Markdown')} or {kw('JSON')} when ready."),
     ]
     steps_html = "".join(
         f'<div class="ld-step"><span class="n">{n}</span><h3>{title}</h3><p>{body}</p></div>' for n, title, body in steps
@@ -126,23 +126,24 @@ def landing_html(logo_uri: str | None = None) -> str:
 
     faq_items = [
         ("What does Sifra do?",
-         "Sifra turns lecture recordings, PDFs, slides and text documents into teacher-reviewed classroom material — transcript, "
-         "structured notes, summary, flashcards and quizzes. It also gives you an AI teaching assistant, a quiz and assessment "
-         "generator, a multi-document library with search, and mind map and flowchart generators."),
+         f"Sifra turns {kw('lecture recordings')}, PDFs, slides and text documents into {kw('teacher-reviewed classroom material')} — "
+         f"{kw('transcript')}, {kw('structured notes')}, summary, {kw('flashcards')} and {kw('quizzes')}. It also gives you an "
+         f"{kw('AI teaching assistant')}, a quiz and assessment generator, a {kw('multi-document library')} with search, and "
+         f"{kw('mind map')} and flowchart generators."),
         ("Does Sifra generate materials automatically?",
-         "No. Sifra generates only what you ask for, one output at a time. You review and approve the source first, and export "
-         "stays locked until the material is approved."),
+         f"No. Sifra generates only what you ask for, {kw('one output at a time')}. You {kw('review and approve')} the source first, "
+         f"and {kw('export stays locked')} until the material is approved."),
         ("Which file types can I upload?",
-         "Audio and video recordings (MP3, WAV, M4A, AAC, MP4, MOV, MKV, WEBM, AVI, M4V), PDF, DOCX, PPTX, TXT, Markdown, CSV "
-         "and HTML. Uploads are compressed before processing to keep them fast and light."),
+         f"Audio and video recordings ({kw('MP3, WAV, M4A, AAC')}, {kw('MP4, MOV, MKV, WEBM')}, AVI, M4V), "
+         f"{kw('PDF, DOCX, PPTX')}, TXT, Markdown, CSV and HTML. Uploads are {kw('compressed before processing')} to keep them fast and light."),
         ("Is the AI assistant free and open source?",
-         "Sifra can run its chat assistant on free, open-source models through any OpenAI-compatible endpoint such as Ollama "
-         "locally, vLLM, LM Studio or hosted open models. If Google Gemini is connected, Sifra can use it too."),
+         f"Sifra can run its chat assistant on free, {kw('open-source models')} through any OpenAI-compatible endpoint such as "
+         f"{kw('Ollama')} locally, {kw('vLLM')}, {kw('LM Studio')} or hosted open models. If {kw('Google Gemini')} is connected, Sifra can use it too."),
         ("How does the quiz generator grade answers?",
-         "Multiple-choice answers are graded instantly. Short and long answers are evaluated automatically using keyword and "
-         "completeness checks, with optional AI feedback, and Sifra recommends a difficulty for your next quiz."),
+         f"{kw('Multiple-choice')} answers are graded {kw('instantly')}. Short and long answers are evaluated automatically using "
+         f"{kw('keyword and completeness checks')}, with optional {kw('AI feedback')}, and Sifra recommends a {kw('difficulty')} for your next quiz."),
         ("How do I contact Sifra or share my resume?",
-         f"Email your resume to {co['careers_email']} and reach the team at {co['support_email']} or "
+         f"Email your resume to {kw(co['careers_email'])} and reach the team at {kw(co['support_email'])} or "
          f"{' / '.join(co['phones'])}. Sifra is built by {co['name']}, {co['address_lines'][0]} {co['address_lines'][1]}."),
     ]
     faq_html = "".join(
@@ -166,9 +167,9 @@ def landing_html(logo_uri: str | None = None) -> str:
         <div>
           <span class="ld-eyebrow">{icon("sparkles", 13)} AI Teaching Workspace</span>
           <h1>Prepared with {kw("care")}.<br><span class="grad">Decided by you.</span></h1>
-          <p class="ld-lead">Turn any {kw("lecture recording")}, {kw("PDF")} or slide deck into {kw("teacher-reviewed", "gold")}
-          notes, {kw("flashcards")}, {kw("quizzes", "gold")} and {kw("mind maps")}.
-          Powered by AI. Approved by you.</p>
+          <p class="ld-lead">Turn any {kw("lecture recording")}, {kw("PDF")} or {kw("slide deck")} into {kw("teacher-reviewed", "gold")}
+          {kw("notes")}, {kw("flashcards")}, {kw("quizzes", "gold")} and {kw("mind maps")}.
+          Powered by {kw("AI")}. {kw("Approved by you", "gold")}.</p>
           <div class="ld-actions">
             <a class="ld-cta" href="?page=workspace">Try Sifra {icon("arrow-right", 15)}</a>
             <a class="ld-cta ghost" href="#what-is-sifra">Explore Sifra</a>
@@ -210,13 +211,13 @@ def landing_html(logo_uri: str | None = None) -> str:
       <div class="ld-sec-head">
         <span class="kicker">What is Sifra</span>
         <h2>Turn {kw("talk and text")} into <em>calm teaching.</em></h2>
-        <p>Built for {kw("educators")}, tutors and students around one belief: {kw("AI prepares", "gold")}, the teacher keeps the final say.</p>
+        <p>Built for {kw("educators")}, {kw("tutors")} and {kw("students")} around one belief: {kw("AI prepares")}, the teacher keeps the {kw("final say")}.</p>
       </div>
       <div class="ld-about-grid">
         <div class="ld-about-copy">
-          <p><strong>Start with what you already have.</strong> Upload a {kw("recorded lecture")}, PDF chapter, presentation or text. {kw("Sifra")} compresses it, extracts clean text, and creates only the material you ask for.</p>
-          <p><strong>More than a summary.</strong> Use the {kw("AI assistant")} grounded in your files, build auto-graded {kw("assessments", "gold")}, search across a multi-document library, and turn chapters into visual {kw("mind maps")}.</p>
-          <p><strong>Calm and open by design.</strong> Unclear passages are flagged instead of guessed, originals are preserved, and chat runs on {kw("Google Gemini")} or free {kw("open-source", "gold")} models like Ollama.</p>
+          <p><strong>Start with what you already have.</strong> Upload a {kw("recorded lecture")}, {kw("PDF chapter")}, {kw("presentation")} or text. {kw("Sifra")} compresses it, extracts {kw("clean text")}, and creates only the material you ask for.</p>
+          <p><strong>More than a summary.</strong> Use the {kw("AI assistant")} grounded in your files, build auto-graded {kw("assessments")}, search across a {kw("multi-document library")}, and turn chapters into visual {kw("mind maps")}.</p>
+          <p><strong>Calm and open by design.</strong> {kw("Unclear passages")} are flagged instead of guessed, {kw("originals are preserved")}, and chat runs on {kw("Google Gemini")} or free {kw("open-source")} models like {kw("Ollama")}.</p>
         </div>
         <div class="ld-values">{values_html}</div>
       </div>
@@ -228,7 +229,7 @@ def landing_html(logo_uri: str | None = None) -> str:
       <div class="ld-sec-head">
         <span class="kicker">Features</span>
         <h2>Everything you need to <em>teach, study and create.</em></h2>
-        <p>From a single recording to a full study kit — each feature is built to work on its own and together.</p>
+        <p>From a {kw("single recording")} to a {kw("full study kit")} — each feature is built to work on its own and {kw("together")}.</p>
       </div>
       <div class="ld-features">{features_html}</div>
     </div>
@@ -239,7 +240,7 @@ def landing_html(logo_uri: str | None = None) -> str:
       <div class="ld-sec-head">
         <span class="kicker">How it works</span>
         <h2>Four calm steps from <em>source to study kit.</em></h2>
-        <p>Sifra keeps the teacher in control at every stage: compress, extract, review, approve, create and export.</p>
+        <p>Sifra keeps the teacher in control at every stage: {kw("compress")}, {kw("extract")}, {kw("review")}, {kw("approve")}, {kw("create")} and {kw("export")}.</p>
       </div>
       <div class="ld-steps">{steps_html}</div>
     </div>
@@ -251,18 +252,18 @@ def landing_html(logo_uri: str | None = None) -> str:
         <span class="kicker">About Sifra</span>
         <h2>Technology that works <em>for the teacher.</em></h2>
         <p>Sifra is built by {ic(co['name'])}, an Indian technology company (CIN {ic(co['cin'])}). We design tools that
-        respect the craft of teaching: faithful to the source, clear about uncertainty, and always reviewable by a human.</p>
+        respect the {kw("craft of teaching")}: {kw("faithful to the source")}, clear about {kw("uncertainty")}, and always reviewable by a {kw("human")}.</p>
       </div>
       <div class="ld-about-grid">
         <div class="ld-about-copy">
-          <p><strong>Our mission.</strong> Teachers spend hours turning lectures into notes, quizzes and revision material.
-          Sifra gives that time back without taking editorial control away. It is equally useful for students who want to
+          <p><strong>Our mission.</strong> Teachers spend hours turning lectures into {kw("notes")}, {kw("quizzes")} and revision material.
+          Sifra gives that {kw("time back")} without taking {kw("editorial control")} away. It is equally useful for students who want to
           revise from their own class material and for tutors building lessons.</p>
-          <p><strong>What we believe.</strong> AI should be a careful assistant, not an authority. That is why Sifra marks
-          unclear audio, preserves the original source, never overwrites your edits, and requires explicit approval before
+          <p><strong>What we believe.</strong> AI should be a {kw("careful assistant")}, not an authority. That is why Sifra {kw("marks unclear audio")},
+          preserves the original source, {kw("never overwrites")} your edits, and requires {kw("explicit approval")} before
           anything is exported.</p>
-          <p><strong>Where we are.</strong> Sifra is an early-stage product from {ic(co['name'])}, based in Navi Mumbai,
-          India. We are a small team of engineers, designers and educators, and we would love to hear from teachers and
+          <p><strong>Where we are.</strong> Sifra is an early-stage product from {ic(co['name'])}, based in {kw("Navi Mumbai, India")}.
+          We are a small team of {kw("engineers, designers and educators")}, and we would love to hear from teachers and
           collaborators. <a href="#contact">Talk to us</a> or visit <a href="{ic(co['website'])}" target="_blank"
           rel="noopener">{ic(co['website_label'])}</a>.</p>
         </div>
@@ -288,17 +289,16 @@ def landing_html(logo_uri: str | None = None) -> str:
       <div class="ld-sec-head">
         <span class="kicker">Careers</span>
         <h2>Help us build the <em>teacher's companion.</em></h2>
-        <p>We are hiring curious, kind people who care about education and craft. Join us at {ic(co['name'])}.</p>
+        <p>We are hiring {kw("curious, kind people")} who care about {kw("education and craft")}. Join us at {ic(co['name'])}.</p>
       </div>
       <div class="ld-careers">
         <div class="ld-career-card">
           <h3>About Sifra, briefly</h3>
-          <p>Sifra is an AI teaching workspace that turns lecture recordings, PDFs, presentations and documents into
-          teacher-reviewed notes, summaries, flashcards, quizzes and assessments. It adds a context-aware AI assistant
-          with voice input and read-aloud, a multi-document library with search and summaries, and mind map and flowchart
-          generators. The product is built by {ic(co['name'])} in Navi Mumbai, with one guiding rule: AI prepares, the
-          teacher decides.</p>
-          <p>If you are excited by thoughtful AI products for education, we would love to read your resume. Tell us what
+          <p>Sifra is an {kw("AI teaching workspace")} that turns lecture recordings, PDFs, presentations and documents into
+          {kw("teacher-reviewed notes")}, summaries, flashcards, quizzes and assessments. It adds a context-aware {kw("AI assistant")}
+          with voice input and read-aloud, a multi-document library with search and summaries, and {kw("mind map")} and flowchart
+          generators. The product is built by {ic(co['name'])} in Navi Mumbai, with one guiding rule: {kw("AI prepares, the teacher decides")}.</p>
+          <p>If you are excited by {kw("thoughtful AI products")} for education, we would love to read your {kw("resume")}. Tell us what
           you have built, what you care about, and how you would make Sifra better for teachers and students.</p>
           <div class="ld-roles">{roles_html}</div>
           <p style="margin-top:16px">
@@ -308,8 +308,8 @@ def landing_html(logo_uri: str | None = None) -> str:
         </div>
         <div class="ld-career-card">
           <h3>Send us your resume</h3>
-          <p>Email your resume to <a href="mailto:{ic(co['careers_email'])}"><strong>{ic(co['careers_email'])}</strong></a>.
-          Please include a short note about the role you are interested in and a link to your portfolio, GitHub, or
+          <p>Email your {kw("resume")} to <a href="mailto:{ic(co['careers_email'])}"><strong>{ic(co['careers_email'])}</strong></a>.
+          Please include a short note about the {kw("role")} you are interested in and a link to your {kw("portfolio, GitHub")}, or
           anything you are proud of.</p>
           <div class="ld-contact-list">
             <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>Careers &amp; resumes</b>
@@ -325,7 +325,7 @@ def landing_html(logo_uri: str | None = None) -> str:
       <div class="ld-sec-head">
         <span class="kicker">Contact</span>
         <h2>Let's <em>talk.</em></h2>
-        <p>Questions about Sifra, a demo for your school, feedback or a partnership idea — we would love to hear from you.</p>
+        <p>{kw("Questions")} about Sifra, a {kw("demo for your school")}, {kw("feedback")} or a {kw("partnership idea")} — we would love to hear from you.</p>
       </div>
       <div class="ld-contact-list" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
         <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>Support</b>
@@ -353,8 +353,8 @@ def landing_html(logo_uri: str | None = None) -> str:
     <div class="ld-wrap">
       <div class="ld-cta-band">
         <div>
-          <h2>Bring your next lecture to life.</h2>
-          <p>Open the workspace, add a recording or document, and let Sifra prepare the first draft. You stay in charge
+          <h2>Bring your {kw("next lecture")} to life.</h2>
+          <p>Open the workspace, add a {kw("recording or document")}, and let Sifra prepare the {kw("first draft")}. You stay {kw("in charge")}
           of what gets used and what gets shared.</p>
         </div>
         <a class="ld-cta gold" href="?page=workspace">Open Sifra workspace {icon("arrow-up-right", 15)}</a>

@@ -160,17 +160,7 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
 
       const openWorkspace = (e) => {{
         e.preventDefault();
-        try {{
-          const target = new URL(window.top.location.href);
-          target.searchParams.set("page", "workspace");
-          window.top.location.assign(target.toString());
-        }} catch {{
-          try {{
-            window.parent.location.search = "?page=workspace";
-          }} catch {{
-            window.open("?page=workspace", "_top");
-          }}
-        }}
+        window.open("https://sifra-v2.streamlit.app/", "_blank", "noopener,noreferrer");
       }};
 
       return (
@@ -198,7 +188,9 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
                   {{dark ? "☀" : "☾"}}
                 </button>
                 <a
-                  href="?page=workspace"
+                  href="https://sifra-v2.streamlit.app/"
+                  target="_blank"
+                  rel="noopener noreferrer"
                   onClick={{openWorkspace}}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B] hover:bg-[#D97706] dark:bg-[#FBBF24] dark:hover:bg-[#F59E0B] text-[#0B0F19] font-display font-bold text-[13px] px-4 py-2 shadow-sm hover:-translate-y-0.5 active:scale-95 transition-all"
                 >
@@ -224,7 +216,7 @@ def react_landing_html(theme: str = "light", logo_uri: str | None = None) -> str
                   <KW color="emerald">mind maps</KW>.
                 </p>
                 <div className="flex flex-wrap gap-3">
-                  <a href="?page=workspace" onClick={{openWorkspace}} className="rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB] text-white font-semibold text-sm px-6 py-3 shadow hover:-translate-y-0.5 active:scale-95 transition-all">
+                  <a href="https://sifra-v2.streamlit.app/" target="_blank" rel="noopener noreferrer" onClick={{openWorkspace}} className="rounded-full bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#3B82F6] dark:hover:bg-[#2563EB] text-white font-semibold text-sm px-6 py-3 shadow hover:-translate-y-0.5 active:scale-95 transition-all">
                     Try Sifra →
                   </a>
                   <a href="#what-is-sifra" onClick={{(e) => navTo(e, "#what-is-sifra")}} className="rounded-full border border-[#E2E8F0] dark:border-white/15 px-6 py-3 text-sm font-semibold hover:border-[#1D4ED8] dark:hover:border-[#60A5FA] transition-colors">

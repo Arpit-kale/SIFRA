@@ -282,7 +282,7 @@ def landing_html(logo_uri: str | None = None) -> str:
             <div class="ld-contact-item"><div class="ic">{icon("pin", 16)}</div><div><b>Office</b>
               <span>{address_html}</span></div></div>
             <div class="ld-contact-item"><div class="ic">{icon("shield", 16)}</div><div><b>CIN</b>
-              <span>{ic(co['cin'])}</span></div></div>
+              <span>CIN: {ic(co['cin'])}</span></div></div>
             <div class="ld-contact-item"><div class="ic">{icon("globe", 16)}</div><div><b>Website</b>
               <a href="{ic(co['website'])}" target="_blank" rel="noopener">{ic(co['website_label'])}</a></div></div>
           </div>
@@ -309,32 +309,20 @@ def landing_html(logo_uri: str | None = None) -> str:
           <p>If you are excited by thoughtful AI products for education, we would love to read your resume. Tell us what
           you have built, what you care about, and how you would make Sifra better for teachers and students.</p>
           <div class="ld-roles">{roles_html}</div>
-          <p style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+          <p style="margin-top:16px">
             <a class="ld-cta gold" href="mailto:{ic(co['careers_email'])}?subject=Application%20for%20Sifra%20-%20Resume">
               {icon("mail", 15)} Email your resume</a>
-            <a class="ld-cta ghost" href="mailto:{ic(co['support_email'])}?subject=Hello%20Sifra%20team">
-              {icon("message", 14)} Contact the team</a>
           </p>
         </div>
         <div class="ld-career-card">
           <h3>Send us your resume</h3>
           <p>Email your resume to <a href="mailto:{ic(co['careers_email'])}"><strong>{ic(co['careers_email'])}</strong></a>.
-          Please include a short note about the role you are interested in and a link to your portfolio, GitHub or
-          anything you are proud of. You can also copy <a href="mailto:{ic(co['support_email'])}">{ic(co['support_email'])}</a>
-          for general enquiries.</p>
+          Please include a short note about the role you are interested in and a link to your portfolio, GitHub, or
+          anything you are proud of.</p>
           <div class="ld-contact-list">
-            <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>Careers — resume &amp; roles</b>
+            <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>Careers &amp; resumes</b>
               <a href="mailto:{ic(co['careers_email'])}">{ic(co['careers_email'])}</a></div></div>
-            <div class="ld-contact-item"><div class="ic">{icon("message", 16)}</div><div><b>General support</b>
-              <a href="mailto:{ic(co['support_email'])}">{ic(co['support_email'])}</a></div></div>
-            <div class="ld-contact-item"><div class="ic">{icon("globe", 16)}</div><div><b>Company website</b>
-              <a href="{ic(co['website'])}" target="_blank" rel="noopener">{ic(co['website_label'])}</a></div></div>
-            <div class="ld-contact-item"><div class="ic">{icon("pin", 16)}</div><div><b>Registered office · {ic(co['name'])}</b>
-              <span>{address_html}</span></div></div>
-            <div class="ld-contact-item"><div class="ic">{icon("shield", 16)}</div><div><b>CIN</b>
-              <span>{ic(co['cin'])}</span></div></div>
           </div>
-          <p class="tiny" aria-label="{ic(co['name'])}, {' '.join(co['address_lines'])}" style="margin-top:12px;line-height:1.65;white-space:pre-wrap">{contact_block_html}</p>
         </div>
       </div>
     </div>
@@ -347,21 +335,14 @@ def landing_html(logo_uri: str | None = None) -> str:
         <h2>Let's <em>talk.</em></h2>
         <p>Questions about Sifra, a demo for your school, feedback or a partnership idea — we would love to hear from you.</p>
       </div>
-      <div class="ld-contact-list" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-        <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>General &amp; support</b>
+      <div class="ld-contact-list" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+        <div class="ld-contact-item"><div class="ic">{icon("mail", 16)}</div><div><b>Support</b>
           <a href="mailto:{ic(co['support_email'])}">{ic(co['support_email'])}</a></div></div>
-        <div class="ld-contact-item"><div class="ic">{icon("briefcase", 16)}</div><div><b>Careers &amp; resumes</b>
-          <a href="mailto:{ic(co['careers_email'])}">{ic(co['careers_email'])}</a></div></div>
         {phones_html}
-        <div class="ld-contact-item"><div class="ic">{icon("pin", 16)}</div><div><b>{ic(co['name'])}</b>
+        <div class="ld-contact-item"><div class="ic">{icon("pin", 16)}</div><div><b>Office · {ic(co['name'])}</b>
           <span>{address_html}</span></div></div>
-        <div class="ld-contact-item"><div class="ic">{icon("shield", 16)}</div><div><b>CIN</b>
-          <span>{ic(co['cin'])}</span></div></div>
         <div class="ld-contact-item"><div class="ic">{icon("globe", 16)}</div><div><b>Website</b>
           <a href="{ic(co['website'])}" target="_blank" rel="noopener">{ic(co['website_label'])}</a></div></div>
-      </div>
-      <div class="ld-career-card" style="margin-top:16px">
-        <p class="tiny" aria-label="{ic(co['name'])}, {' '.join(co['address_lines'])}" style="margin:0;line-height:1.75;white-space:pre-wrap">{contact_block_html}</p>
       </div>
     </div>
   </section>

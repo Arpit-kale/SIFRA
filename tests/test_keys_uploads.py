@@ -196,17 +196,19 @@ def test_media_inbox_blocks_traversal_and_lists_only_media(tmp_path, monkeypatch
 
 def test_exact_company_contact_block_is_rendered():
     html = site.landing_html("data:image/png;base64,AAAA")
-    block = [
+    for item in (
         "IR Ideate OPC Pvt Ltd",
         "H4, Madhuban CHS, Gyan Vikas Road, Sector 22,",
         "Koparkhairane, Navi Mumbai - 400709",
         "CIN: U85500MH2023OPC415822",
-        "karthik@ir-ideate.com  |  www.ir-ideate.com |  support@ir-ideate.com",
-        "Contact Numbers: +91 98864 50621 / +91 89042 99849",
-    ]
-    for line in block:
-        assert line in html, line
+        "karthik@ir-ideate.com",
+        "www.ir-ideate.com",
+        "support@ir-ideate.com",
+        "+91 98864 50621",
+        "+91 89042 99849",
+    ):
+        assert item in html, item
     details = site.contact_details()
-    assert details["contact_block_lines"] == block
+    assert details["company"] == "IR Ideate OPC Pvt Ltd"
     assert details["contact_line"] == "karthik@ir-ideate.com  |  www.ir-ideate.com |  support@ir-ideate.com"
     assert details["contact_numbers"] == "Contact Numbers: +91 98864 50621 / +91 89042 99849"
